@@ -6,7 +6,7 @@
 **Web Search:** Disabled (`OFF`)  
 **Run Policy:** Cold, zero-shot runs (3 independent rolls per baseline test; single unassisted run for launch-claim tests)  
 **Token / Quota Visibility:** Hidden by consumer UI  
-**Video:** [Watch Episode #01 on YouTube](#) *(add link on publish)*
+**Video:** [Watch Episode #01 on YouTube](#) *(https://youtu.be/8J8u9A81-TQ?si=2nloaLgqpanN1CWI)*
 
 ---
 
