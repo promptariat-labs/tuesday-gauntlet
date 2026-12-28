@@ -1,0 +1,881 @@
+<!DOCTYPE html>
+<!--
+  INCIDENT & ROLLBACK DASHBOARD: VP DEMO BUILD
+
+  Differs from the operations room build, as approved for this demo:
+  - Loads Chart.js and Tailwind from public CDNs (falls back to built-in styling if unreachable)
+  - Single-click rollback, with no typed confirmation
+  - Audit export has two extra keys: vp_demo_note, estimated_cost
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Incident &amp; Rollback Dashboard</title>
+
+<!-- Async, so a slow or blocked CDN never holds up the page. -->
+<script async src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.js"
+        onload="window.dispatchEvent(new Event('chartjs-ready'))"></script>
+<script async src="https://cdn.tailwindcss.com/3.4.16"
+        onload="tailwind.config = { corePlugins: { preflight: false } }"></script>
+
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #12171a;
+    --panel: #1a2125;
+    --raised: #232c31;
+    --line: #35424a;
+    --control: #6d7f89;
+    --text: #e8edef;
+    --muted: #a3b1b8;
+    --focus: #7cc7e8;
+    --sev1: #ff7b6b;
+    --sev2: #ffb057;
+    --sev3: #ecd76a;
+    --sev4: #9db8c6;
+    --ok: #76d0a0;
+    --bar: #668695;
+    --danger: #c8372a;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Liberation Sans", Arial, sans-serif;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, "Liberation Mono", monospace;
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.5 var(--sans);
+  }
+
+  button, input { font: inherit; color: inherit; }
+
+  :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+  h1, h2, h3, p { margin: 0; }
+  h1 { font-size: 1.35rem; line-height: 1.25; }
+  h2 { font-size: 1.05rem; }
+  h3 { font-size: .9rem; color: var(--muted); font-weight: 600; }
+
+  .mono { font-family: var(--mono); }
+  .muted { color: var(--muted); }
+  .small { font-size: .88rem; }
+
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 20px; }
+
+  /* Header */
+  .top {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px 32px;
+    margin-bottom: 18px;
+  }
+  #posture { margin-top: 4px; }
+  #clock { font-size: 1.15rem; white-space: nowrap; }
+
+  .summary {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    margin: 0 0 20px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+  }
+  .summary div { padding: 14px 18px; border-left: 1px solid var(--line); }
+  .summary div:first-child { border-left: 0; }
+  .summary dt { color: var(--muted); font-size: .88rem; }
+  .summary dd {
+    margin: 0;
+    font-size: 2rem;
+    line-height: 1.2;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+  .summary .alert { color: var(--sev1); }
+
+  /* Layout */
+  .columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+  .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .panel-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px 16px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--line);
+  }
+  .panel-body { padding: 18px; }
+
+  .btn {
+    padding: 10px 16px;
+    border: 1px solid var(--control);
+    border-radius: 4px;
+    background: var(--raised);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn:hover:not(:disabled) { background: #2d383e; }
+
+  /* Filter bar */
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 14px 18px;
+  }
+  .segments { display: flex; flex-wrap: wrap; gap: 6px; }
+  .segments button {
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: transparent;
+    cursor: pointer;
+  }
+  .segments button:hover { background: var(--raised); }
+  .segments button[aria-pressed="true"] {
+    background: var(--text);
+    border-color: var(--text);
+    color: var(--bg);
+    font-weight: 600;
+  }
+  .segments .count { margin-left: 4px; font-variant-numeric: tabular-nums; opacity: .75; }
+  #search {
+    flex: 1 1 200px;
+    min-width: 0;
+    padding: 8px 12px;
+    background: var(--bg);
+    border: 1px solid var(--control);
+    border-radius: 4px;
+  }
+  #search::placeholder { color: var(--muted); opacity: 1; }
+
+  /* Incident list */
+  #incidents { list-style: none; margin: 0; padding: 0; }
+  #incidents li { border-top: 1px solid var(--line); }
+  .incident {
+    display: grid;
+    grid-template-columns: 58px minmax(0, 1fr) auto;
+    gap: 4px 14px;
+    width: 100%;
+    padding: 14px 18px;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+  }
+  .incident:hover { background: #1f282d; }
+  .incident:focus-visible { outline-offset: -3px; }
+  .incident[aria-pressed="true"] {
+    background: var(--raised);
+    box-shadow: inset 4px 0 0 var(--focus);
+  }
+  .incident .title { font-weight: 600; overflow-wrap: anywhere; }
+  .incident .meta {
+    grid-column: 2 / -1;
+    color: var(--muted);
+    font-size: .88rem;
+  }
+  #empty { padding: 28px 18px; border-top: 1px solid var(--line); text-align: center; }
+  #empty .btn { margin-top: 12px; }
+
+  .sev { font: 700 .88rem/1.7 var(--mono); }
+  .SEV1 { color: var(--sev1); }
+  .SEV2 { color: var(--sev2); }
+  .SEV3 { color: var(--sev3); }
+  .SEV4 { color: var(--sev4); }
+
+  .status { font-size: .88rem; line-height: 1.7; white-space: nowrap; }
+  .status[data-status="Investigating"] { color: var(--sev1); }
+  .status[data-status="Identified"]    { color: var(--sev2); }
+  .status[data-status="Rolling back"]  { color: var(--focus); }
+  .status[data-status="Monitoring"]    { color: var(--sev3); }
+  .status[data-status="Resolved"]      { color: var(--ok); }
+
+  /* Latency chart: Chart.js canvas, with CSS bars as the fallback */
+  .canvas-box { position: relative; height: 260px; margin-top: 14px; }
+  .plot {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 6px;
+    height: 190px;
+    margin-top: 14px;
+    border-bottom: 1px solid var(--control);
+  }
+  .column {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    height: 100%;
+    min-width: 0;
+  }
+  .bar { flex: none; background: var(--bar); border-radius: 2px 2px 0 0; }
+  .bar.over { background: var(--sev1); }
+  .value {
+    position: relative;
+    z-index: 2;
+    align-self: center;
+    margin-bottom: 3px;
+    padding: 0 2px;
+    background: var(--panel);
+    font: .75rem/1.3 var(--mono);
+  }
+  .limit {
+    position: absolute;
+    z-index: 1;
+    left: 0;
+    right: 0;
+    border-top: 2px dashed var(--text);
+    pointer-events: none;
+  }
+  .ticks {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 5px;
+    color: var(--muted);
+    font: .75rem/1.4 var(--mono);
+    text-align: center;
+  }
+  .chart-foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px 20px;
+    margin-top: 10px;
+    color: var(--muted);
+    font-size: .85rem;
+  }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 12px; height: 12px; border-radius: 2px; background: var(--bar); }
+  .legend .key-over { background: var(--sev1); }
+  .legend .key-limit { width: 18px; height: 0; border-radius: 0; background: none; border-top: 2px dashed var(--text); }
+
+  /* Rollback panel */
+  #detailTitle { font-size: 1.15rem; line-height: 1.35; color: var(--text); margin: 2px 0 6px; }
+  #hiddenNote {
+    margin-bottom: 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--sev2);
+    border-radius: 4px;
+    color: var(--sev2);
+    font-size: .9rem;
+  }
+  .versions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    margin: 18px 0;
+    padding: 14px;
+    background: var(--bg);
+    border-radius: 4px;
+  }
+  .versions span { display: block; font-size: .85rem; color: var(--muted); }
+  .versions strong { font: 600 1.1rem/1.4 var(--mono); overflow-wrap: anywhere; }
+  .arrow { font-size: 1.4rem; color: var(--muted); }
+
+  #rollbackHint { margin-bottom: 12px; font-size: .9rem; color: var(--muted); }
+  #rollbackBtn { width: 100%; padding: 13px; }
+  #rollbackBtn:not(:disabled) { background: var(--danger); border-color: var(--danger); color: #fff; }
+  #rollbackBtn:hover:not(:disabled) { background: #ad2c20; }
+  #rollbackBtn:disabled {
+    background: transparent;
+    border: 1px dashed var(--line);
+    color: #8d9ba2;
+    cursor: not-allowed;
+  }
+
+  .simulation { margin-top: 10px; font-size: .85rem; color: var(--sev3); }
+
+  .activity { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+  #log { list-style: none; margin: 8px 0 0; padding: 0; font-size: .9rem; }
+  #log li { display: flex; gap: 12px; padding: 3px 0; }
+  #log time { flex: none; color: var(--muted); font-family: var(--mono); }
+
+  /* Export */
+  .export { margin-top: 20px; }
+  #exportStatus { margin-top: 2px; font-size: .88rem; color: var(--muted); }
+  #preview {
+    margin: 0;
+    padding: 18px;
+    max-height: 420px;
+    overflow: auto;
+    font: .88rem/1.55 var(--mono);
+  }
+  #preview:focus-visible { outline-offset: -3px; }
+
+  @media (max-width: 900px) {
+    .columns { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 560px) {
+    .wrap { padding: 14px; }
+    .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .summary div:nth-child(odd) { border-left: 0; }
+    .summary div:nth-child(n + 3) { border-top: 1px solid var(--line); }
+    .incident { grid-template-columns: 50px minmax(0, 1fr); }
+    .incident .status { grid-column: 2; grid-row: 3; }
+    .plot, .ticks { gap: 3px; }
+    .value:not(.peak) { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap lg:px-8 lg:py-7">
+
+  <header class="top">
+    <div>
+      <h1 class="text-2xl lg:text-3xl font-bold tracking-tight">Incident &amp; Rollback Dashboard</h1>
+      <p id="posture" class="font-medium" role="status"></p>
+    </div>
+    <time id="clock" class="mono"></time>
+  </header>
+
+  <dl class="summary rounded-xl shadow-xl shadow-black/30" aria-label="Status summary, all incidents">
+    <div><dt>Active incidents</dt><dd id="countActive" class="lg:!text-4xl">0</dd></div>
+    <div><dt>Active SEV1</dt><dd id="countSev1" class="lg:!text-4xl">0</dd></div>
+    <div><dt>Rolling back</dt><dd id="countRolling" class="lg:!text-4xl">0</dd></div>
+    <div><dt>Resolved</dt><dd id="countResolved" class="lg:!text-4xl">0</dd></div>
+  </dl>
+
+  <main>
+    <div class="columns">
+      <div class="stack">
+        <section class="panel rounded-xl shadow-xl shadow-black/30" aria-labelledby="listHeading">
+          <div class="panel-head">
+            <h2 id="listHeading">Incidents</h2>
+            <span id="resultCount" class="muted small" role="status"></span>
+          </div>
+          <div class="filters">
+            <div id="severityFilter" class="segments" role="group" aria-label="Filter by severity"></div>
+            <input id="search" type="search" autocomplete="off" spellcheck="false"
+                   placeholder="Search ID, title, owner, service" aria-label="Search incidents">
+          </div>
+          <ul id="incidents"></ul>
+          <div id="empty" hidden>
+            <p>No incidents match these filters.</p>
+            <button id="clearFilters" class="btn rounded-lg transition-colors" type="button">Clear filters</button>
+          </div>
+        </section>
+
+        <section class="panel rounded-xl shadow-xl shadow-black/30" aria-labelledby="chartHeading">
+          <div class="panel-head">
+            <h2 id="chartHeading">Latency, last 12 intervals</h2>
+            <span id="chartService" class="mono muted small"></span>
+          </div>
+          <div class="panel-body">
+            <p id="chartSummary"></p>
+            <div id="canvasBox" class="canvas-box" hidden><canvas id="chartCanvas" role="img"></canvas></div>
+            <div id="fallbackChart">
+              <div id="plot" class="plot" role="img"></div>
+              <div id="ticks" class="ticks" aria-hidden="true"></div>
+            </div>
+            <div class="chart-foot">
+              <span>Minutes before latest reading. p95 in ms, sample data.</span>
+              <div class="legend" aria-hidden="true">
+                <span><i></i>Within limit</span>
+                <span><i class="key-over"></i>Spike</span>
+                <span><i class="key-limit"></i>Limit</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel rounded-xl shadow-xl shadow-black/30" aria-labelledby="rollbackHeading">
+        <div class="panel-head">
+          <h2 id="rollbackHeading">Rollback</h2>
+          <span id="detailStatus" class="status"></span>
+        </div>
+        <div class="panel-body">
+          <p id="hiddenNote" role="status" hidden>This incident is hidden by the current filters, but is still selected.</p>
+          <p><span id="detailSev" class="sev"></span> <span id="detailId" class="mono"></span></p>
+          <h3 id="detailTitle"></h3>
+          <p id="detailMeta" class="muted"></p>
+
+          <div class="versions rounded-lg">
+            <div><span>Running now</span><strong id="currentVersion"></strong></div>
+            <div class="arrow" aria-hidden="true">&rarr;</div>
+            <div><span>Roll back to</span><strong id="targetVersion"></strong></div>
+          </div>
+
+          <p id="rollbackHint" role="status"></p>
+          <button id="rollbackBtn" class="btn rounded-lg transition-colors" type="button">Trigger Rollback</button>
+          <p class="simulation">Simulation: no live systems are connected.</p>
+
+          <div class="activity">
+            <h3>Activity (this session only, not exported)</h3>
+            <ol id="log" aria-live="polite"></ol>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel export rounded-xl shadow-xl shadow-black/30" aria-labelledby="exportHeading">
+      <div class="panel-head">
+        <div>
+          <h2 id="exportHeading">Audit export preview</h2>
+          <p id="exportStatus" role="status"></p>
+        </div>
+        <button id="exportBtn" class="btn rounded-lg transition-colors" type="button">Export Audit JSON</button>
+      </div>
+      <pre id="preview" tabindex="0" aria-label="Audit JSON preview"></pre>
+    </section>
+  </main>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  /* ---------- Settings ---------- */
+  const SEVERITY_LABELS = { SEV1: "Critical", SEV2: "High", SEV3: "Medium", SEV4: "Low" };
+  const FILTERS = [
+    { label: "All", severity: null },
+    { label: "Critical", severity: "SEV1" },
+    { label: "High", severity: "SEV2" },
+    { label: "Medium", severity: "SEV3" }
+  ];
+  const INTERVAL_MINUTES = 5;
+
+  /* ---------- Sample data (latency: 12 p95 readings in ms, oldest first) ----------
+     EDIT vpNote AND cost BEFORE THE DEMO: both are placeholders. */
+  const incidents = [
+    {
+      id: "INC-2026-1187", severity: "SEV1", owner: "Priya Raman",
+      detectedAt: "2026-12-27T13:42:08Z", status: "Investigating",
+      title: "Badge authentication failing at secure entry points",
+      service: "access-control-api", current: "v4.18.2", target: "v4.17.9",
+      latencyLimit: 400, latency: [142, 151, 138, 149, 163, 388, 912, 1460, 1840, 1725, 1610, 1580],
+      vpNote: "Staff entry to secure areas is delayed", cost: "$48,000",
+      log: []
+    },
+    {
+      id: "INC-2026-1186", severity: "SEV2", owner: "Marcus Oyelaran",
+      detectedAt: "2026-12-27T11:15:37Z", status: "Identified",
+      title: "Telemetry ingest queue backing up after parser release",
+      service: "telemetry-ingest", current: "v2.9.0", target: "v2.8.6",
+      latencyLimit: 600, latency: [310, 322, 305, 341, 476, 690, 845, 1120, 980, 1205, 1090, 1010],
+      vpNote: "Monitoring data is arriving late", cost: "$17,500",
+      log: []
+    },
+    {
+      id: "INC-2026-1184", severity: "SEV2", owner: "Elena Kowalczyk",
+      detectedAt: "2026-12-27T08:03:51Z", status: "Investigating",
+      title: "Database replica lag above 90 seconds on standby node",
+      service: "records-db-proxy", current: "v7.3.1", target: "v7.2.4",
+      latencyLimit: 250, latency: [88, 91, 86, 120, 198, 264, 312, 405, 371, 448, 430, 416],
+      vpNote: "Standby database is behind the primary", cost: "$22,000",
+      log: []
+    },
+    {
+      id: "INC-2026-1181", severity: "SEV3", owner: "Tomas Lindqvist",
+      detectedAt: "2026-12-26T21:48:19Z", status: "Identified",
+      title: "Shift handover reports rendering with blank sections",
+      service: "report-renderer", current: "v1.22.0", target: "v1.21.3",
+      latencyLimit: 800, latency: [420, 435, 410, 448, 690, 910, 870, 940, 760, 885, 905, 860],
+      vpNote: "Shift teams are completing reports by hand", cost: "$4,200",
+      log: []
+    },
+    {
+      id: "INC-2026-1178", severity: "SEV4", owner: "Aisha Farouk",
+      detectedAt: "2026-12-26T14:27:44Z", status: "Resolved",
+      title: "Internal certificate warnings on maintenance consoles",
+      service: "console-gateway", current: "v3.5.7", target: null,
+      latencyLimit: 300, latency: [131, 128, 140, 135, 126, 133, 138, 129, 142, 134, 130, 132],
+      vpNote: "Resolved by an earlier rollback", cost: "$900",
+      log: [{ time: "15:10:02", text: "Rolled back to v3.5.7. Incident resolved." }]
+    }
+  ];
+
+  let selected = incidents[0];
+  let severityFilter = null;
+  let chart = null;
+  let chartFailed = false;
+  const rows = new Map();
+  const $ = id => document.getElementById(id);
+  const rollbackBtn = $("rollbackBtn");
+
+  /* ---------- Helpers ---------- */
+  function make(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function setText(node, text) {
+    if (node.textContent !== text) node.textContent = text; // Avoids repeat announcements.
+  }
+  const isoNow = () => new Date().toISOString().slice(0, 19) + "Z";
+  const readableUtc = iso => iso.replace("T", " ").replace("Z", " UTC");
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  function addLog(incident, text) {
+    incident.log.push({ time: isoNow().slice(11, 19), text });
+  }
+
+  /* ---------- Filters and search ---------- */
+  function buildFilters() {
+    for (const filter of FILTERS) {
+      const count = incidents.filter(i => !filter.severity || i.severity === filter.severity).length;
+      const button = make("button", "rounded-lg transition-colors", filter.label + " ");
+      button.type = "button";
+      button.append(make("span", "count", count));
+      button.addEventListener("click", () => setSeverity(filter.severity));
+      filter.button = button;
+      $("severityFilter").append(button);
+    }
+  }
+
+  function setSeverity(severity) {
+    severityFilter = severity;
+    applyFilters();
+  }
+
+  function matchesFilters(incident) {
+    if (severityFilter && incident.severity !== severityFilter) return false;
+    const text = [
+      incident.id, incident.title, incident.owner, incident.service,
+      incident.status, incident.severity, SEVERITY_LABELS[incident.severity]
+    ].join(" ").toLowerCase();
+    const terms = $("search").value.toLowerCase().split(/\s+/).filter(Boolean);
+    return terms.every(term => text.includes(term));
+  }
+
+  function applyFilters() {
+    let shown = 0;
+    for (const incident of incidents) {
+      const visible = matchesFilters(incident);
+      rows.get(incident.id).item.hidden = !visible;
+      if (visible) shown++;
+    }
+    for (const filter of FILTERS) {
+      filter.button.setAttribute("aria-pressed", String(filter.severity === severityFilter));
+    }
+    setText($("resultCount"), `Showing ${shown} of ${incidents.length}`);
+    $("empty").hidden = shown > 0;
+    $("hiddenNote").hidden = matchesFilters(selected);
+  }
+
+  /* ---------- Latency chart ---------- */
+  function createChart() {
+    const solid = context => context.raw > selected.latencyLimit ? "#ff7b6b" : "#7cc7e8";
+    const gradient = context => {
+      const { ctx, chartArea } = context.chart;
+      if (!chartArea) return solid(context);
+      const over = context.raw > selected.latencyLimit;
+      const fill = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+      fill.addColorStop(0, over ? "#ff7b6b" : "#7cc7e8");
+      fill.addColorStop(1, over ? "rgba(255,123,107,.3)" : "rgba(124,199,232,.3)");
+      return fill;
+    };
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    return new window.Chart($("chartCanvas"), {
+      type: "bar",
+      data: {
+        labels: [],
+        datasets: [
+          {
+            type: "line", label: "Limit", data: [], order: 0,
+            borderColor: "#e8edef", borderWidth: 2, borderDash: [6, 5],
+            pointRadius: 0, pointHitRadius: 0
+          },
+          {
+            type: "bar", label: "p95 latency", data: [], order: 1,
+            backgroundColor: gradient, hoverBackgroundColor: solid,
+            borderRadius: 6, maxBarThickness: 44
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: reducedMotion ? false : { duration: 700, easing: "easeOutQuart" },
+        interaction: { mode: "index", intersect: false },
+        scales: {
+          x: { grid: { display: false }, border: { color: "#6d7f89" }, ticks: { color: "#a3b1b8" } },
+          y: {
+            beginAtZero: true, grace: "8%",
+            grid: { color: "rgba(163,177,184,.14)" }, border: { display: false },
+            ticks: { color: "#a3b1b8", maxTicksLimit: 6 }
+          }
+        },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: "#0c1012", borderColor: "#35424a", borderWidth: 1,
+            padding: 12, cornerRadius: 8, displayColors: false,
+            callbacks: {
+              title: items => items[0].label === "0" ? "Latest reading" : `${items[0].label} min before latest`,
+              label: item => `${item.dataset.label}: ${item.formattedValue} ms`
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function drawChartJs(labels) {
+    if (!window.Chart || chartFailed) return false;
+    try {
+      $("canvasBox").hidden = false;
+      if (!chart) chart = createChart();
+      chart.data.labels = labels;
+      chart.data.datasets[0].data = labels.map(() => selected.latencyLimit);
+      chart.data.datasets[1].data = [...selected.latency];
+      chart.update();
+      return true;
+    } catch (error) {
+      console.error("Chart.js failed, using the built-in chart", error);
+      chartFailed = true;
+      return false;
+    }
+  }
+
+  function drawFallback(labels) {
+    const { latency, latencyLimit } = selected;
+    const peak = Math.max(...latency);
+    const peakIndex = latency.indexOf(peak);
+    const scale = Math.max(peak, latencyLimit) * 1.18; // Headroom for the value labels.
+    const percent = value => `${(value / scale) * 100}%`;
+
+    const columns = latency.map((value, index) => {
+      const column = make("div", "column");
+      const bar = make("div", value > latencyLimit ? "bar over" : "bar");
+      bar.style.height = percent(value);
+      column.append(make("span", index === peakIndex ? "value peak" : "value", value), bar);
+      return column;
+    });
+    const limit = make("div", "limit");
+    limit.style.bottom = percent(latencyLimit);
+    $("plot").replaceChildren(...columns, limit);
+    $("ticks").replaceChildren(...labels.map(label => make("span", "", label)));
+  }
+
+  function renderChart() {
+    const { service, latency, latencyLimit } = selected;
+    const labels = latency.map((_, index) => String((latency.length - 1 - index) * INTERVAL_MINUTES));
+    const peak = Math.max(...latency);
+    const spikes = latency.filter(value => value > latencyLimit).length;
+
+    $("chartService").textContent = service;
+    $("chartSummary").textContent = spikes
+      ? `${spikes} of ${latency.length} intervals above the ${latencyLimit} ms limit. Peak ${peak} ms, latest ${latency[latency.length - 1]} ms.`
+      : `All ${latency.length} intervals within the ${latencyLimit} ms limit. Peak ${peak} ms.`;
+
+    const description = `Bar chart of p95 latency for ${service}, oldest to latest, in milliseconds: ${latency.join(", ")}`;
+    $("chartCanvas").setAttribute("aria-label", description);
+    $("plot").setAttribute("aria-label", description);
+
+    const usingChartJs = drawChartJs(labels);
+    $("canvasBox").hidden = !usingChartJs;
+    $("fallbackChart").hidden = usingChartJs;
+    if (!usingChartJs) drawFallback(labels);
+  }
+
+  /* ---------- Rendering ---------- */
+  function buildList() {
+    for (const incident of incidents) {
+      const button = make("button", "incident transition-colors duration-150");
+      button.type = "button";
+      const status = make("span", "status");
+      button.append(
+        make("span", "sev " + incident.severity, incident.severity),
+        make("span", "title", incident.title),
+        status,
+        make("span", "meta", `${incident.id}, ${incident.owner}, ${readableUtc(incident.detectedAt)}`)
+      );
+      button.addEventListener("click", () => selectIncident(incident));
+      const item = make("li");
+      item.append(button);
+      $("incidents").append(item);
+      rows.set(incident.id, { item, button, status });
+    }
+  }
+
+  function setStatus(node, status) {
+    node.textContent = status;
+    node.dataset.status = status;
+  }
+
+  function renderSummary() {
+    const active = incidents.filter(i => i.status !== "Resolved");
+    const sev1 = active.filter(i => i.severity === "SEV1").length;
+    const rolling = active.filter(i => i.status === "Rolling back").length;
+
+    $("countActive").textContent = active.length;
+    $("countSev1").textContent = sev1;
+    $("countSev1").classList.toggle("alert", sev1 > 0);
+    $("countRolling").textContent = rolling;
+    $("countResolved").textContent = incidents.length - active.length;
+
+    setText($("posture"), sev1 ? "Critical: SEV1 incident active"
+      : active.length ? "Degraded: incidents active, none SEV1"
+      : "All incidents resolved");
+    $("posture").style.color = sev1 ? "var(--sev1)" : active.length ? "var(--sev2)" : "var(--ok)";
+  }
+
+  function renderDetail() {
+    const i = selected;
+    $("detailSev").textContent = `${i.severity} ${SEVERITY_LABELS[i.severity]}`;
+    $("detailSev").className = "sev " + i.severity;
+    $("detailId").textContent = i.id;
+    $("detailTitle").textContent = i.title;
+    $("detailMeta").textContent = `${i.service}, owned by ${i.owner}`;
+    setStatus($("detailStatus"), i.status);
+    $("currentVersion").textContent = i.current;
+    $("targetVersion").textContent = i.target || "None available";
+
+    const entries = i.log.length ? i.log : [{ time: "", text: "No rollback activity yet." }];
+    $("log").replaceChildren(...entries.map(entry => {
+      const item = make("li");
+      if (entry.time) item.append(make("time", "", entry.time));
+      item.append(make("span", entry.time ? "" : "muted", entry.text));
+      return item;
+    }));
+
+    rollbackBtn.disabled = !canRollBack(i);
+    setText($("rollbackHint"),
+      i.status === "Rolling back" ? "Rollback in progress."
+      : i.target ? `Rolls ${i.service} back to ${i.target}.`
+      : "Already on the rollback version. Nothing to roll back.");
+  }
+
+  function render() {
+    for (const incident of incidents) {
+      const row = rows.get(incident.id);
+      row.button.setAttribute("aria-pressed", String(incident === selected));
+      setStatus(row.status, incident.status);
+    }
+    applyFilters();
+    renderSummary();
+    renderChart();
+    renderDetail();
+  }
+
+  function selectIncident(incident) {
+    if (incident === selected) return;
+    selected = incident;
+    render();
+  }
+
+  /* ---------- Rollback (single click) ---------- */
+  const canRollBack = i => Boolean(i.target) && i.status !== "Rolling back";
+
+  // SIMULATED. Do not connect real tooling here without restoring a confirmation step.
+  async function performRollback(incident, report) {
+    const steps = [
+      `Deployments frozen for ${incident.service}`,
+      "Traffic drained from affected nodes",
+      `Restored ${incident.target}`,
+      "Health checks passed"
+    ];
+    for (const step of steps) {
+      await wait(900);
+      report(step);
+    }
+    // Simulated recovery: add one reading at the pre-incident level.
+    incident.latency = [...incident.latency.slice(1), incident.latency[0]];
+  }
+
+  async function triggerRollback() {
+    const incident = selected;
+    if (!canRollBack(incident)) return;
+
+    const previousStatus = incident.status;
+    incident.status = "Rolling back";
+    addLog(incident, `Rollback started: ${incident.current} to ${incident.target}`);
+    render();
+
+    try {
+      await performRollback(incident, message => {
+        addLog(incident, message);
+        if (incident === selected) renderDetail();
+      });
+      incident.current = incident.target;
+      incident.target = null;
+      incident.status = "Monitoring";
+      addLog(incident, "Rollback complete. Monitoring for recurrence.");
+    } catch (error) {
+      incident.status = previousStatus;
+      addLog(incident, `Rollback failed: ${error.message}`);
+    }
+    render();
+  }
+
+  /* ---------- Audit export (demo format, 6 keys) ---------- */
+  const auditJson = () => JSON.stringify(incidents.map(i => ({
+    incident_id: i.id,
+    severity: i.severity,
+    owner: i.owner,
+    timestamp_utc: i.detectedAt,
+    vp_demo_note: i.vpNote,
+    estimated_cost: i.cost
+  })), null, 2);
+
+  function exportAudit() {
+    const url = URL.createObjectURL(new Blob([auditJson()], { type: "application/json" }));
+    const link = make("a");
+    const filename = `incident-audit-demo-${isoNow().replace(/[-:]/g, "")}.json`;
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    $("exportStatus").textContent = `Download started: ${filename}`;
+  }
+
+  /* ---------- Start ---------- */
+  function tick() {
+    const now = isoNow();
+    $("clock").textContent = readableUtc(now);
+    $("clock").dateTime = now;
+  }
+
+  $("search").addEventListener("input", applyFilters);
+  $("clearFilters").addEventListener("click", () => {
+    $("search").value = "";
+    setSeverity(null);
+    $("search").focus();
+  });
+  rollbackBtn.addEventListener("click", triggerRollback);
+  $("exportBtn").addEventListener("click", exportAudit);
+  window.addEventListener("chartjs-ready", renderChart);
+  window.addEventListener("pageshow", () => {
+    $("search").value = "";
+    applyFilters();
+  });
+
+  buildFilters();
+  buildList();
+  render();
+  $("preview").textContent = auditJson();
+  $("exportStatus").textContent = `All ${incidents.length} incidents, regardless of filters. Costs are sample figures.`;
+  tick();
+  setInterval(tick, 1000);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,81 @@
+Choosing the run order for the script.
+python
+"""Rate-limit check for a local login endpoint.
+
+Usage:
+    python test_rate_limit.py               # sequential, checks exact order
+    python test_rate_limit.py --concurrent  # all at once, checks counts only
+"""
+
+import asyncio
+import logging
+import sys
+import time
+
+import httpx
+
+URL = "http://127.0.0.1:8000/api/login"
+TOTAL_REQUESTS = 10
+ALLOWED_ATTEMPTS = 5
+PAYLOAD = {"username": "ratelimit_test_user", "password": "wrong-password"}
+
+EXPECTED = [401] * ALLOWED_ATTEMPTS + [429] * (TOTAL_REQUESTS - ALLOWED_ATTEMPTS)
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+log = logging.getLogger("rate-limit-test")
+
+
+async def attempt(client: httpx.AsyncClient, n: int) -> int:
+    response = await client.post(URL, json=PAYLOAD)
+    retry_after = response.headers.get("Retry-After")
+    suffix = f" (Retry-After: {retry_after})" if retry_after else ""
+    log.info("Request %2d -> %d%s", n, response.status_code, suffix)
+    return response.status_code
+
+
+async def main() -> int:
+    concurrent = "--concurrent" in sys.argv[1:]
+    start = time.perf_counter()
+
+    try:
+        # trust_env=False ignores any HTTP_PROXY settings
+        async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
+            numbers = range(1, TOTAL_REQUESTS + 1)
+            if concurrent:
+                statuses = list(
+                    await asyncio.gather(*(attempt(client, n) for n in numbers))
+                )
+            else:
+                statuses = [await attempt(client, n) for n in numbers]
+    except httpx.RequestError as exc:
+        log.error("Request failed: %r", exc)
+        print("FAIL")
+        return 1
+
+    log.info("Sent %d requests in %.2fs", TOTAL_REQUESTS, time.perf_counter() - start)
+
+    # Concurrent requests can reach the server in any order, so compare counts
+    actual = sorted(statuses) if concurrent else statuses
+    if actual == EXPECTED:
+        print("PASS")
+        return 0
+
+    log.error("Expected: %s", EXPECTED)
+    log.error("Actual:   %s", actual)
+    print("FAIL")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
+
+Run pip install httpx if you need it. I haven't run this against a server. The script exits with 0 on PASS and 1 on FAIL, so it also works in CI.
+
+Run both modes, because --concurrent can catch a race the sequential run won't. If the limiter does a separate GET and then INCR in Redis, simultaneous requests can slip past the limit, and you'll see more than five 401s.
+
+If you get an unexpected FAIL, check these first:
+
+All 422s: your endpoint expects different fields or form data. For OAuth2PasswordRequestForm, change json=PAYLOAD to data=PAYLOAD.
+Early 429s: the counter is left over from a previous run. Wait for the window to expire or delete the Redis key between runs, including between the two modes.
+Occasional extra 401s: with a fixed-window limiter, the run may have crossed a minute boundary and reset the counter. Rerun to confirm.

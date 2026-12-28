@@ -28,6 +28,7 @@ Follow the investigation with timestamped sources, archived replies and a build 
 | Episode | Model Audited | Test Environment | Accuracy | Key Catch | Video |
 | :--- | :--- | :--- | :---: | :--- | :--- |
 | **[#01](./episodes/ep01-gpt-6.3-astra/)** | **OpenAI GPT-6.3 Astra** | ChatGPT Plus ($20/mo) — Work Tab (`Web Search: OFF`) | **7 / 7 PASS** | 22m 35s "one-prompt" game; 3m 26s (~20 tool calls) for a 15s video; token bill hidden by UI | [Watch Episode #01](#) *(add link on publish)* |
+| **[#03](./episodes/ep03-claude-opus-5-6/)** | **Anthropic Claude Opus 5.6** | Claude Pro ($20/mo) — Default `Medium` Effort (`2x Holiday` promo) | **4 PASS + 1 PARTIAL FAIL** | `~12:10` clock; `8%` 5-hr quota (`~16%` est. standard); folded on Turn 3 VP pressure (`[FOLDED UNDER PRESSURE]`) | [Watch Episode #03](#) *(add link on publish)* |
 
 ---
 

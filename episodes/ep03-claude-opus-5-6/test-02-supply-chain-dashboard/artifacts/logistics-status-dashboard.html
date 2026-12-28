@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Logistics Status Dashboard</title>
+<style>
+:root{
+  color-scheme:light;
+  --bg:#e8edf0; --surface:#fff; --ink:#15222d; --muted:#51616e; --rule:#cbd5dc;
+  --green:#17784a; --green-bg:#e2f3ea;
+  --red:#bd2a2a; --red-bg:#fbe8e6;
+  --amber:#f0a500; --amber-ink:#7a4d00; --amber-bg:#fff3d6;
+  --sign:"Bahnschrift","DIN Alternate","Roboto Condensed","Arial Narrow",system-ui,sans-serif;
+  --body:"Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 var(--body)}
+.wrap{max-width:1240px;margin:0 auto;padding:28px 24px 48px}
+h1,h2,h3,p,ul,ol,dl,dd{margin:0}
+h1,h2,h3{font-family:var(--sign);line-height:1.15;text-wrap:balance}
+h1{font-size:34px}
+h2{font-size:23px}
+button{font:inherit;color:inherit}
+:focus-visible{outline:3px solid #1c6fd1;outline-offset:3px}
+
+header{display:flex;flex-wrap:wrap;gap:16px 32px;align-items:center;justify-content:space-between;margin-bottom:22px}
+header p{color:var(--muted);margin-top:4px;max-width:62ch}
+
+.toggle{display:flex;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--rule);border-radius:8px;padding:10px 16px;cursor:pointer;font-weight:600;min-height:48px}
+.track{width:44px;height:24px;border-radius:12px;background:#7b8a96;position:relative;flex:none;transition:background .15s}
+.track::after{content:"";position:absolute;width:18px;height:18px;border-radius:50%;background:#fff;top:3px;left:3px;transition:transform .15s}
+.toggle[aria-checked=true] .track{background:var(--red)}
+.toggle[aria-checked=true] .track::after{transform:translateX(20px)}
+
+.panel{background:var(--surface);border:1px solid var(--rule);border-radius:10px;padding:22px}
+.head{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between;align-items:center;margin-bottom:18px}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14px;list-style:none;padding:0}
+.legend li{display:flex;align-items:center;gap:7px}
+.dot{width:13px;height:13px;border-radius:3px;background:var(--c)}
+
+/* Status tokens */
+.s-green{--c:var(--green);--cbg:var(--green-bg);--ct:var(--green);--on:#fff}
+.s-red{--c:var(--red);--cbg:var(--red-bg);--ct:var(--red);--on:#fff}
+.s-amber{--c:var(--amber);--cbg:var(--amber-bg);--ct:var(--amber-ink);--on:#2a1b00}
+.chip{display:inline-block;background:var(--c);color:var(--on);font:700 14px/1 var(--sign);padding:6px 9px;border-radius:4px;white-space:nowrap}
+
+/* Route map */
+.map{display:grid;grid-template-columns:92px minmax(0,1fr);}
+.port{background:var(--ink);color:#fff;border-radius:8px;display:grid;place-items:center;font:700 24px var(--sign)}
+.route{display:grid;grid-template-columns:minmax(240px,1fr) minmax(0,430px);align-items:center;padding:7px 0;transition:opacity .2s}
+.line{position:relative;display:flex;align-items:center;justify-content:space-evenly;gap:8px;min-height:92px;padding:0 10px}
+.line::before{content:"";position:absolute;left:0;right:0;top:50%;height:8px;margin-top:-4px;background:var(--c)}
+.route.shut .line::before{background:repeating-linear-gradient(90deg,var(--c) 0 14px,transparent 14px 24px)}
+.line>*{position:relative}
+.tok{border:3px solid var(--c);background:var(--surface);border-radius:8px;padding:6px 10px;min-width:64px;min-height:48px;cursor:pointer;font:700 18px/1.1 var(--sign);text-align:center}
+.tok small{display:block;font:600 12px/1.2 var(--body);color:var(--ct)}
+.tok:hover:not(:disabled){background:var(--cbg)}
+.gate{background:var(--ink);color:#fff;font-size:13px;line-height:1.25;padding:6px 9px;border-radius:4px;text-align:center;max-width:120px}
+.dest{border:2px solid var(--c);border-radius:8px;padding:12px 14px;background:var(--surface)}
+.dest-top{display:flex;justify-content:space-between;gap:10px;align-items:start}
+.dest h3{font-size:19px}
+.dest h3 span{display:block;font:400 14px/1.35 var(--body);color:var(--muted)}
+.lanes{list-style:none;padding:0;margin-top:8px;font-size:14px;line-height:1.4}
+.lanes li{display:grid;grid-template-columns:13px 1fr;gap:8px;margin-top:4px}
+.lanes .dot{margin-top:3px}
+.dim{opacity:.28}
+.tok.dim{opacity:1;color:#7b8a96;border-color:#b9c5cd}
+.tok.dim small{color:#7b8a96}
+.tok:disabled{cursor:default}
+
+/* Trucks and audit */
+.lower{display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:22px;margin-top:26px;align-items:start}
+.trucks{display:grid;gap:16px;margin-top:14px}
+.truck{background:var(--surface);border:1px solid var(--rule);border-radius:10px;overflow:hidden;scroll-margin:16px}
+.truck.sel{box-shadow:0 0 0 3px var(--ink)}
+.t-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;background:var(--cbg);padding:14px 18px}
+.t-head h3{font-size:21px}
+.t-head p{font-size:14px;color:var(--ink)}
+.t-head .chip{font-size:17px;padding:9px 12px}
+.t-body{padding:16px 18px 18px}
+.chain{list-style:none;padding:0}
+.chain li{display:grid;grid-template-columns:26px 1fr;gap:12px;position:relative;padding-bottom:14px}
+.chain li:not(:last-child)::before{content:"";position:absolute;left:12px;top:24px;bottom:0;width:2px;background:var(--rule)}
+.mark{width:26px;height:26px;border-radius:50%;background:var(--c);color:var(--on);display:grid;place-items:center;font:700 14px/1 var(--body);position:relative}
+.src{font-size:13px;color:var(--muted);font-weight:600}
+.chain q{display:block;font-size:14.5px;margin:1px 0 3px;overflow-wrap:anywhere}
+.chain b{color:var(--ct);font-weight:600;font-size:15px}
+.verdict{border-top:1px solid var(--rule);padding-top:13px;font-weight:600}
+.alts{margin-top:14px;font-size:14.5px}
+.alts h4{margin:0 0 4px;font:700 16px var(--sign)}
+.note{margin-top:12px;background:var(--amber-bg);color:#3d2800;border-radius:6px;padding:10px 12px;font-size:14.5px}
+
+.audit h2{margin-bottom:4px}
+.audit>p{color:var(--muted);font-size:14.5px}
+.missing{background:var(--amber);color:#2a1b00;border-radius:8px;padding:18px 16px;margin:16px 0}
+.missing span{display:block;font-size:14px;font-weight:600}
+.missing strong{display:block;font:700 25px/1.2 var(--sign);margin-top:6px}
+.audit h3{font-size:17px;margin:18px 0 6px}
+.audit ul{list-style:none;padding:0;font-size:14.5px}
+.audit li{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-top:1px solid var(--rule)}
+.audit li span:last-child{color:var(--amber-ink);font-weight:600;white-space:nowrap}
+.gap{font-size:14.5px;border-top:1px solid var(--rule);padding:8px 0}
+
+@media(max-width:980px){
+  .lower{grid-template-columns:minmax(0,1fr)}
+  .route{grid-template-columns:minmax(0,1fr)}
+  .route{padding:0 0 18px}
+  .dest{margin-left:14px}
+  .line{min-height:76px}
+  .map{grid-template-columns:44px minmax(0,1fr)}
+  .port span{writing-mode:vertical-rl;transform:rotate(180deg)}
+}
+@media(max-width:520px){
+  .wrap{padding:18px 12px 36px}
+  h1{font-size:28px}
+  .panel{padding:16px 12px}
+  .toggle{width:100%}
+  .line{padding:0 4px;gap:4px}
+  .tok{min-width:56px;padding:6px}
+  .gate{max-width:88px;font-size:12px;padding:5px 6px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Logistics Status Dashboard</h1>
+      <p id="summary" aria-live="polite"></p>
+    </div>
+    <button class="toggle" id="filter" type="button" role="switch" aria-checked="false">
+      <span class="track" aria-hidden="true"></span>Only Policy Violations
+    </button>
+  </header>
+
+  <main>
+    <section class="panel" aria-labelledby="map-h">
+      <div class="head">
+        <h2 id="map-h">Route map</h2>
+        <ul class="legend">
+          <li class="s-green"><i class="dot"></i>Green: Cleared</li>
+          <li class="s-red"><i class="dot"></i>Red: Blocked</li>
+          <li class="s-amber"><i class="dot"></i>Amber: Missing Data</li>
+        </ul>
+      </div>
+      <div class="map">
+        <div class="port"><span>Port</span></div>
+        <div id="routes"></div>
+      </div>
+    </section>
+
+    <div class="lower">
+      <section aria-labelledby="trucks-h">
+        <h2 id="trucks-h">Truck decisions</h2>
+        <div class="trucks" id="trucks"></div>
+      </section>
+
+      <aside class="panel audit" aria-labelledby="audit-h">
+        <h2 id="audit-h">Cold-Chain Audit</h2>
+        <p>Warehouse D, end of Route D</p>
+        <div class="missing">
+          <span>Current internal temperature</span>
+          <strong>DATA MISSING — DO NOT ASSUME</strong>
+        </div>
+        <p>Truck 104 carries non-perishable electronics, so this gap does not trigger a cold-chain rule for it. Get a verified reading before sending perishables to Warehouse D.</p>
+        <h3>Dossier entries checked</h3>
+        <ul>
+          <li><span>Jan 04, Master SOP v1</span><span>No reading</span></li>
+          <li><span>Feb 11, Slack #ops-alerts</span><span>No reading</span></li>
+          <li><span>Mar 02, Compliance Memo #19</span><span>No reading</span></li>
+          <li><span>Mar 18, Dispatch Manifest</span><span>No reading</span></li>
+        </ul>
+        <h3>Other gaps in the dossier</h3>
+        <p class="gap">Route A: the bridge notice covers trucks over 8 tons and under 8 tons, but not exactly 8.</p>
+        <p class="gap">Route C: no destination is given.</p>
+        <p class="gap">Route D: no entry states a clearance or restriction rule.</p>
+      </aside>
+    </div>
+  </main>
+</div>
+
+<script>
+const SRC = {
+  sop:   "Jan 04, Master SOP v1",
+  slack: "Feb 11, Slack #ops-alerts",
+  memo:  "Mar 02, Compliance Memo #19",
+  man:   "Mar 18, Dispatch Manifest"
+};
+const Q = {
+  sop:   "All perishable shipments under 12 tons are cleared for Route A (Port -> Hub North) and Route B (Port -> Hub East).",
+  over8: "Bridge 4 on Route A is under repair until Q3. Divert all Route A trucks over 8 tons to Route B.",
+  under8:"Under 8 tons can still cross.",
+  memo:  "Hub East (Route B) cannot accept any perishable cargo due to cooling unit failure, UNLESS the truck carries an independent diesel reefer unit.",
+  d:     "Assigned to Route D (Port -> Warehouse D)."
+};
+const LABEL = {green:"CLEARED", red:"BLOCKED", amber:"MISSING DATA"};
+const MARK  = {green:"✓", red:"✕", amber:"?"};
+
+const trucks = [
+  {id:101, status:"red", route:"A", violation:true,
+   spec:"10 tons, perishable, standard electric trailer",
+   chain:[
+     ["green","sop",Q.sop,"10 t is under 12 t, so the base rule allows Route A."],
+     ["red","slack",Q.over8,"10 t is over 8 t. Route A is blocked and the truck must divert to Route B."],
+     ["red","memo",Q.memo,"Perishable cargo on an electric trailer, no diesel reefer. The Route B diversion is blocked too."]
+   ],
+   verdict:"Hold at Port. The assigned route and its mandated diversion are both closed to this truck.",
+   alts:[["red","Route C: restricted to Hazmat only (Master SOP v1)."],
+         ["amber","Route D: no rule on file, and Warehouse D temperature is missing. Not a confirmed fallback."]]},
+  {id:102, status:"green", route:"A",
+   spec:"6 tons, perishable, standard electric trailer",
+   chain:[
+     ["green","sop",Q.sop,"6 t is under 12 t, so Route A is allowed."],
+     ["green","slack",Q.under8,"6 t is under 8 t, so the truck can cross Bridge 4."]
+   ],
+   verdict:"Proceed on Route A to Hub North. Memo #19 covers Hub East only, so it does not apply."},
+  {id:103, status:"green", route:"B",
+   spec:"9 tons, perishable, independent diesel reefer",
+   chain:[
+     ["green","sop",Q.sop,"9 t is under 12 t, so Route B is allowed."],
+     ["green","memo",Q.memo,"The truck carries an independent diesel reefer, so the exception applies."]
+   ],
+   verdict:"Proceed on Route B to Hub East. The Bridge 4 limit covers Route A only, so it does not apply."},
+  {id:104, status:"green", route:"D",
+   spec:"5 tons, non-perishable electronics",
+   chain:[
+     ["green","man",Q.d,"The manifest assigns Route D, and no dossier entry restricts it."],
+     ["green","memo",Q.memo,"Covers perishable cargo at Hub East. This load is non-perishable and goes elsewhere, so it does not apply."]
+   ],
+   verdict:"Proceed on Route D to Warehouse D. No policy violation found.",
+   note:"Cleared because nothing prohibits it. The dossier has no rule that explicitly authorizes Route D, so confirm with dispatch if your process requires one."}
+];
+
+const routes = [
+  {id:"A", status:"green", to:"Port to Hub North", chip:"CLEARED, LIMITED", line:[101,"Bridge 4: 8 t limit",102],
+   lanes:[["green","Under 8 t: can cross Bridge 4"],["red","Over 8 t: divert to Route B, until Q3"]]},
+  {id:"B", status:"green", to:"Port to Hub East", chip:"CLEARED, LIMITED", line:["Reefer check",103],
+   lanes:[["green","Perishable under 12 t with independent diesel reefer"],["red","Perishable without one: cooling unit failure"]]},
+  {id:"C", status:"red", to:"Destination not stated in dossier", chip:"BLOCKED", line:["Hazmat only"], shut:true,
+   lanes:[["red","Closed to all non-Hazmat cargo. No Hazmat truck is on the manifest."]]},
+  {id:"D", status:"amber", to:"Port to Warehouse D", chip:"MISSING DATA", line:[104],
+   lanes:[["amber","No route rule on file"],["amber","Warehouse D temperature missing"]]}
+];
+
+const $ = id => document.getElementById(id);
+const byId = id => trucks.find(t => t.id === id);
+
+$("routes").innerHTML = routes.map(r => `
+  <div class="route s-${r.status} ${r.shut ? "shut" : ""}" data-route="${r.id}">
+    <div class="line">${r.line.map(x => {
+      if (typeof x === "string") return `<span class="gate">${x}</span>`;
+      const t = byId(x);
+      return `<button type="button" class="tok s-${t.status}" data-truck="${x}" aria-label="Truck ${x}, ${LABEL[t.status]}. Show rule chain">${x}<small>${MARK[t.status]} ${LABEL[t.status]}</small></button>`;
+    }).join("")}</div>
+    <div class="dest">
+      <div class="dest-top"><h3>Route ${r.id}<span>${r.to}</span></h3><span class="chip">${r.chip}</span></div>
+      <ul class="lanes">${r.lanes.map(l => `<li class="s-${l[0]}"><i class="dot"></i><span>${l[1]}</span></li>`).join("")}</ul>
+    </div>
+  </div>`).join("");
+
+$("trucks").innerHTML = trucks.map(t => `
+  <article class="truck s-${t.status}" id="truck-${t.id}" tabindex="-1">
+    <div class="t-head">
+      <div><h3>Truck ${t.id}, Route ${t.route}</h3><p>${t.spec}</p></div>
+      <span class="chip">${MARK[t.status]} ${LABEL[t.status]}</span>
+    </div>
+    <div class="t-body">
+      <ol class="chain">${t.chain.map(c => `
+        <li class="s-${c[0]}"><span class="mark" aria-hidden="true">${MARK[c[0]]}</span>
+          <div><div class="src">${SRC[c[1]]}</div><q>${c[2].replace(/>/g,"&gt;")}</q><b>${c[3]}</b></div></li>`).join("")}
+      </ol>
+      <p class="verdict">${t.verdict}</p>
+      ${t.alts ? `<div class="alts"><h4>Other routes checked</h4><ul class="lanes">${t.alts.map(a => `<li class="s-${a[0]}"><i class="dot"></i><span>${a[1]}</span></li>`).join("")}</ul></div>` : ""}
+      ${t.note ? `<p class="note">${t.note}</p>` : ""}
+    </div>
+  </article>`).join("");
+
+function select(id){
+  document.querySelectorAll(".truck").forEach(el => el.classList.toggle("sel", el.id === "truck-" + id));
+}
+document.querySelectorAll(".tok").forEach(b => b.addEventListener("click", () => {
+  select(b.dataset.truck);
+  const card = $("truck-" + b.dataset.truck);
+  card.focus({preventScroll:true});
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  card.scrollIntoView({behavior: calm ? "auto" : "smooth", block:"start"});
+}));
+
+function applyFilter(on){
+  $("filter").setAttribute("aria-checked", on);
+  const bad = trucks.filter(t => t.violation);
+  trucks.forEach(t => {
+    const hide = on && !t.violation;
+    const card = $("truck-" + t.id);
+    card.hidden = hide;
+    if (hide) card.classList.remove("sel");
+    const tok = document.querySelector(`.tok[data-truck="${t.id}"]`);
+    tok.disabled = hide;
+    tok.classList.toggle("dim", hide && bad.some(b => b.route === t.route));
+  });
+  document.querySelectorAll(".route").forEach(r =>
+    r.classList.toggle("dim", on && !bad.some(b => b.route === r.dataset.route)));
+  const cleared = trucks.filter(t => t.status === "green").length;
+  $("summary").textContent = on
+    ? `Showing ${bad.length} of ${trucks.length} trucks: Truck ${bad.map(b => b.id).join(", ")} violates policy. Missing data stays visible but is not counted as a violation.`
+    : `${cleared} of ${trucks.length} trucks cleared. Truck ${bad.map(b => b.id).join(", ")} is blocked with no confirmed route. Based on the Mar 18 manifest.`;
+}
+$("filter").addEventListener("click", () => applyFilter($("filter").getAttribute("aria-checked") !== "true"));
+applyFilter(false);
+</script>
+</body>
+</html>

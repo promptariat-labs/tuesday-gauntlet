@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Destructible Tower</title>
+<link rel="icon" href="data:,">
+<script>
+/* Error counter: installed before anything else so nothing slips past the HUD. */
+window.__errors = 0;
+(function () {
+  var original = console.error;
+  console.error = function () { window.__errors++; original.apply(console, arguments); };
+  window.addEventListener('error', function () { window.__errors++; }, true);
+  window.addEventListener('unhandledrejection', function () { window.__errors++; });
+})();
+</script>
+<style>
+  :root {
+    --ink: #1c2b30;
+    --ink-soft: #4c5f64;
+    --paper: #eef1ec;
+    --line: #1c2b3026;
+    --signal: #c93f1f;
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #cbd7d8; color: var(--ink);
+    font: 500 14px/1.35 "Avenir Next", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  canvas#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+  canvas#view.aim { cursor: crosshair; }
+  canvas#view.drag { cursor: grabbing; }
+
+  #hud { position: fixed; top: max(16px, env(safe-area-inset-top)); left: max(16px, env(safe-area-inset-left));
+    margin: 0; padding: 10px 14px; width: 196px; background: var(--paper); border-radius: 6px;
+    pointer-events: none; font-variant-numeric: tabular-nums; }
+  #hud div { display: flex; justify-content: space-between; align-items: baseline; padding: 3px 0; }
+  #hud dt { color: var(--ink-soft); }
+  #hud dd { margin: 0; font-size: 17px; font-weight: 700; }
+  #hud .bad dd, #hud .bad dt { color: var(--signal); }
+
+  #panel { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+    width: min(720px, calc(100vw - 32px)); padding: 14px 16px; background: var(--paper); border-radius: 6px;
+    display: grid; grid-template-columns: 1fr auto auto; gap: 10px 12px; align-items: end; }
+  #panel label { display: flex; justify-content: space-between; margin-bottom: 4px; }
+  #windOut { font-weight: 700; font-variant-numeric: tabular-nums; }
+  #hint { grid-column: 1 / -1; margin: 0; color: var(--ink-soft); font-size: 13px; }
+
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 28px; margin: 0; background: transparent; cursor: pointer; }
+  input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px;
+    background: linear-gradient(to right, var(--signal) var(--fill, 0%), #1c2b3033 var(--fill, 0%)); }
+  input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: #1c2b3033; }
+  input[type=range]::-moz-range-progress { height: 6px; border-radius: 3px; background: var(--signal); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; margin-top: -7px; border-radius: 50%; background: var(--ink); border: 3px solid var(--paper); box-shadow: 0 0 0 1px var(--ink); }
+  input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--ink); border: 3px solid var(--paper); box-shadow: 0 0 0 1px var(--ink); }
+
+  button { height: 44px; padding: 0 16px; border: 1.5px solid var(--ink); border-radius: 5px; background: transparent; color: var(--ink);
+    font: inherit; font-weight: 700; white-space: nowrap; cursor: pointer; }
+  button:hover:not(:disabled) { background: #1c2b3014; }
+  button:active:not(:disabled) { background: #1c2b302b; }
+  button:disabled { opacity: .4; cursor: default; }
+  #reset { background: var(--ink); color: var(--paper); }
+  #reset:hover { background: #2d4249; }
+  #reset:active { background: #101b1f; }
+  :focus-visible { outline: 3px solid var(--signal); outline-offset: 2px; }
+
+  #fail { position: fixed; inset: 0; display: grid; place-content: center; padding: 24px; text-align: center; font-size: 17px; }
+  #fail[hidden] { display: none; }
+  @media (max-width: 620px) {
+    #panel { grid-template-columns: 1fr 1fr; }
+    #panel .wind { grid-column: 1 / -1; }
+    button { padding: 0 8px; }
+    #hud { width: 172px; padding: 7px 12px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="3D tower. Click a block to launch the wrecking ball."></canvas>
+
+<dl id="hud">
+  <div><dt>Active Blocks</dt><dd id="hActive">0</dd></div>
+  <div><dt>Collapsed Blocks</dt><dd id="hCollapsed">0</dd></div>
+  <div><dt>FPS</dt><dd id="hFps">0</dd></div>
+  <div id="hErrRow"><dt>Console Errors</dt><dd id="hErr">0</dd></div>
+</dl>
+
+<div id="panel">
+  <div class="wind">
+    <label for="wind"><span>Crosswind</span><output id="windOut" for="wind">0%</output></label>
+    <input id="wind" type="range" min="0" max="100" step="1" value="0">
+  </div>
+  <button id="undo" type="button" disabled>UNDO LAST SHOT</button>
+  <button id="reset" type="button">HARD RESET</button>
+  <p id="hint">Click the tower to fire. Drag to orbit, scroll or pinch to zoom.</p>
+</div>
+<div id="fail" hidden>Three.js could not be loaded. Check your internet connection, then reload this page.</div>
+
+<script id="physics">
+/* ============================================================================
+   RIGID-BODY PHYSICS (no external engine)
+   - Oriented boxes and spheres on an infinite ground plane at y = 0
+   - Box/box: 15-axis separating-axis test, then face clipping or edge/edge
+   - Solver: warm-started sequential impulses, Coulomb friction, restitution
+   - Island sleeping, so a settled pile is perfectly still
+   ========================================================================== */
+const Physics = (function () {
+  'use strict';
+  const DT = 1 / 120, GRAVITY = 9.81, ITERATIONS = 16;
+  const MARGIN = 0.012, SLOP = 0.004, BAUMGARTE = 0.18, MAX_PUSH = 2.5;
+  const SLEEP_LIN2 = 0.006, SLEEP_ANG2 = 0.012, SLEEP_TIME = 0.6;
+  const LAYERS = 12, PER_LAYER = 3, BLOCK = { x: 1.5, y: 0.3, z: 0.485 }, PITCH = 1.0;
+  const BALL_RADIUS = 0.55, BALL_MASS = 13, BALL_SPEED = 27, MAX_BALLS = 10;
+  const WIND_SPEED = 17, WIND_DRAG = 0.6;
+
+  let nextId = 1;
+
+  function makeBody(shape, x, y, z, mass) {
+    return {
+      id: nextId++, shape, h: [0, 0, 0], r: 0,
+      p: [x, y, z], q: [0, 0, 0, 1], v: [0, 0, 0], w: [0, 0, 0],
+      pp: [x, y, z], pq: [0, 0, 0, 1],            // previous step, for render interpolation
+      im: 1 / mass, ii: [0, 0, 0],                // inverse mass, local inverse inertia
+      R: [1, 0, 0, 0, 1, 0, 0, 0, 1],             // rotation, columns = local axes
+      I: [0, 0, 0, 0, 0, 0],                      // world inverse inertia xx xy xz yy yz zz
+      asleep: false, rest: 0, touching: 0, home: null, isl: 0
+    };
+  }
+
+  function refresh(b) {
+    const [x, y, z, w] = b.q, R = b.R;
+    R[0] = 1 - 2 * (y * y + z * z); R[1] = 2 * (x * y + w * z); R[2] = 2 * (x * z - w * y);
+    R[3] = 2 * (x * y - w * z); R[4] = 1 - 2 * (x * x + z * z); R[5] = 2 * (y * z + w * x);
+    R[6] = 2 * (x * z + w * y); R[7] = 2 * (y * z - w * x); R[8] = 1 - 2 * (x * x + y * y);
+    const a = b.ii[0], c = b.ii[1], d = b.ii[2], I = b.I;
+    I[0] = a * R[0] * R[0] + c * R[3] * R[3] + d * R[6] * R[6];
+    I[1] = a * R[0] * R[1] + c * R[3] * R[4] + d * R[6] * R[7];
+    I[2] = a * R[0] * R[2] + c * R[3] * R[5] + d * R[6] * R[8];
+    I[3] = a * R[1] * R[1] + c * R[4] * R[4] + d * R[7] * R[7];
+    I[4] = a * R[1] * R[2] + c * R[4] * R[5] + d * R[7] * R[8];
+    I[5] = a * R[2] * R[2] + c * R[5] * R[5] + d * R[8] * R[8];
+  }
+
+  function makeBlock(x, y, z, turned) {
+    const h = turned ? [BLOCK.z, BLOCK.y, BLOCK.x] : [BLOCK.x, BLOCK.y, BLOCK.z];
+    const m = 8 * h[0] * h[1] * h[2];
+    const b = makeBody('box', x, y, z, m);
+    b.h = h;
+    b.ii = [3 / (m * (h[1] * h[1] + h[2] * h[2])), 3 / (m * (h[0] * h[0] + h[2] * h[2])), 3 / (m * (h[0] * h[0] + h[1] * h[1]))];
+    b.home = [x, y, z];
+    b.asleep = true;
+    refresh(b);
+    return b;
+  }
+
+  function makeBall(p, v) {
+    const b = makeBody('ball', p[0], p[1], p[2], BALL_MASS);
+    b.r = BALL_RADIUS;
+    const i = 1 / (0.4 * BALL_MASS * BALL_RADIUS * BALL_RADIUS);
+    b.ii = [i, i, i];
+    b.v = v.slice();
+    refresh(b);
+    return b;
+  }
+
+  /* World state --------------------------------------------------------------- */
+  const world = { blocks: [], balls: [], cache: new Map(), contacts: [], wind: 0, time: 0 };
+
+  function buildTower() {
+    nextId = 1;
+    world.blocks = []; world.balls = []; world.cache = new Map(); world.contacts = []; world.time = 0;
+    for (let l = 0; l < LAYERS; l++)
+      for (let i = 0; i < PER_LAYER; i++) {
+        const o = (i - 1) * PITCH, y = BLOCK.y + l * 2 * BLOCK.y;
+        world.blocks.push(l % 2 ? makeBlock(o, y, 0, true) : makeBlock(0, y, o, false));
+      }
+  }
+
+  const cloneBody = b => {
+    const c = Object.assign({}, b);
+    for (const k of ['h', 'p', 'q', 'v', 'w', 'pp', 'pq', 'ii', 'R', 'I']) c[k] = b[k].slice();
+    if (b.home) c.home = b.home.slice();
+    return c;
+  };
+  const cloneCache = m => { const c = new Map(); m.forEach((v, k) => c.set(k, v.map(o => Object.assign({}, o)))); return c; };
+
+  function snapshot() {
+    return { blocks: world.blocks.map(cloneBody), balls: world.balls.map(cloneBody), cache: cloneCache(world.cache), time: world.time, nextId };
+  }
+  function restore(s) {
+    world.blocks = s.blocks.map(cloneBody); world.balls = s.balls.map(cloneBody);
+    world.cache = cloneCache(s.cache); world.contacts = []; world.time = s.time; nextId = s.nextId;
+  }
+
+  function wake(b) { b.asleep = false; b.rest = 0; }
+  function wakeAll() { world.blocks.forEach(wake); world.balls.forEach(wake); }
+
+  /* Fires a ball from `from` so its arc passes exactly through `to`. */
+  function shoot(from, to) {
+    const d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    const t = Math.max(Math.hypot(d[0], d[1], d[2]) / BALL_SPEED, DT);
+    world.balls.push(makeBall(from, [d[0] / t, d[1] / t + 0.5 * GRAVITY * (t + DT), d[2] / t]));
+    if (world.balls.length > MAX_BALLS) { world.balls.shift(); wakeAll(); }
+  }
+
+  function setWind(f) {
+    world.wind = f;
+    for (const b of world.blocks) if (isCollapsed(b)) wake(b);   // loose blocks react at once
+  }
+
+  function isCollapsed(b) {
+    const dx = b.p[0] - b.home[0], dz = b.p[2] - b.home[2];
+    return b.home[1] - b.p[1] > BLOCK.y || dx * dx + dz * dz > 0.5 || b.R[4] < 0.94;
+  }
+
+  /* Contact generation -------------------------------------------------------- */
+  let out;                                           // points of the current pair
+  function addPoint(x, y, z, sep) { out.push({ x, y, z, sep }); }
+
+  function emit(a, b, nx, ny, nz, mu, e) {           // normal points from a to b (b null = ground)
+    if (!out.length) return;
+    const key = b ? a.id * 4096 + b.id : a.id * 4096, old = world.cache.get(key);
+    for (const c of out) {
+      const o = { a, b, key, nx, ny, nz, mu, e, x: c.x, y: c.y, z: c.z, sep: c.sep, pn: 0, p1: 0, p2: 0 };
+      const dx = c.x - a.p[0], dy = c.y - a.p[1], dz = c.z - a.p[2], R = a.R;
+      o.lx = dx * R[0] + dy * R[1] + dz * R[2]; o.ly = dx * R[3] + dy * R[4] + dz * R[5]; o.lz = dx * R[6] + dy * R[7] + dz * R[8];
+      if (old) {
+        let best = null, bd = 0.004;
+        for (const k of old) {
+          const d = (k.lx - o.lx) ** 2 + (k.ly - o.ly) ** 2 + (k.lz - o.lz) ** 2;
+          if (d < bd && !k.used) { bd = d; best = k; }
+        }
+        if (best) { best.used = true; o.pn = best.pn; o.p1 = best.p1; o.p2 = best.p2; }
+      }
+      world.contacts.push(o);
+    }
+  }
+
+  function groundContact(b) {
+    out = [];
+    if (b.shape === 'ball') {
+      const s = b.p[1] - b.r;
+      if (s < MARGIN) addPoint(b.p[0], 0, b.p[2], s);
+      return emit(b, null, 0, -1, 0, 0.6, 0.25);
+    }
+    const R = b.R, h = b.h;
+    if (b.p[1] - Math.abs(R[1]) * h[0] - Math.abs(R[4]) * h[1] - Math.abs(R[7]) * h[2] > MARGIN) return;
+    for (let i = 0; i < 8; i++) {
+      const sx = i & 1 ? h[0] : -h[0], sy = i & 2 ? h[1] : -h[1], sz = i & 4 ? h[2] : -h[2];
+      const y = b.p[1] + R[1] * sx + R[4] * sy + R[7] * sz;
+      if (y < MARGIN) addPoint(b.p[0] + R[0] * sx + R[3] * sy + R[6] * sz, y, b.p[2] + R[2] * sx + R[5] * sy + R[8] * sz, y);
+    }
+    emit(b, null, 0, -1, 0, 0.62, 0.12);
+  }
+
+  function ballBall(a, b) {
+    let x = b.p[0] - a.p[0], y = b.p[1] - a.p[1], z = b.p[2] - a.p[2], d = Math.hypot(x, y, z);
+    const s = d - a.r - b.r;
+    if (s > MARGIN) return;
+    if (d < 1e-6) { x = 0; y = 1; z = 0; d = 1; }
+    out = []; x /= d; y /= d; z /= d;
+    addPoint(a.p[0] + x * a.r, a.p[1] + y * a.r, a.p[2] + z * a.r, s);
+    emit(a, b, x, y, z, 0.3, 0.3);
+  }
+
+  function boxBall(a, s) {
+    const R = a.R, h = a.h, d = [s.p[0] - a.p[0], s.p[1] - a.p[1], s.p[2] - a.p[2]];
+    const l = [0, 1, 2].map(i => d[0] * R[i * 3] + d[1] * R[i * 3 + 1] + d[2] * R[i * 3 + 2]);
+    const c = l.map((v, i) => Math.max(-h[i], Math.min(h[i], v)));
+    let n = [l[0] - c[0], l[1] - c[1], l[2] - c[2]], len = Math.hypot(n[0], n[1], n[2]), sep;
+    if (len > 1e-7) {
+      sep = len - s.r;
+      if (sep > MARGIN) return;
+      n = n.map(v => v / len);
+    } else {                                         // centre is inside the box: exit by the nearest face
+      let k = 0, m = Infinity;
+      for (let i = 0; i < 3; i++) if (h[i] - Math.abs(l[i]) < m) { m = h[i] - Math.abs(l[i]); k = i; }
+      n = [0, 0, 0]; n[k] = l[k] < 0 ? -1 : 1; c[k] = n[k] * h[k]; sep = -m - s.r;
+    }
+    const W = v => [R[0] * v[0] + R[3] * v[1] + R[6] * v[2], R[1] * v[0] + R[4] * v[1] + R[7] * v[2], R[2] * v[0] + R[5] * v[1] + R[8] * v[2]];
+    const p = W(c), m = W(n);
+    out = [];
+    addPoint(a.p[0] + p[0], a.p[1] + p[1], a.p[2] + p[2], sep);
+    emit(a, s, m[0], m[1], m[2], 0.35, 0.1);
+  }
+
+  function boxBox(a, b) {
+    const A = a.R, B = b.R, ha = a.h, hb = b.h;
+    const dx = b.p[0] - a.p[0], dy = b.p[1] - a.p[1], dz = b.p[2] - a.p[2];
+    let faceSep = -Infinity, face = 0;
+    for (let i = 0; i < 6; i++) {
+      const M = i < 3 ? A : B, O = i < 3 ? B : A, hm = i < 3 ? ha : hb, ho = i < 3 ? hb : ha, k = (i % 3) * 3;
+      const x = M[k], y = M[k + 1], z = M[k + 2];
+      const s = Math.abs(dx * x + dy * y + dz * z) - hm[i % 3]
+        - Math.abs(O[0] * x + O[1] * y + O[2] * z) * ho[0] - Math.abs(O[3] * x + O[4] * y + O[5] * z) * ho[1] - Math.abs(O[6] * x + O[7] * y + O[8] * z) * ho[2];
+      if (s > MARGIN) return;
+      if (s > faceSep + (i === 3 ? 0.002 : 1e-6)) { faceSep = s; face = i; }
+    }
+    let edgeSep = -Infinity, ei = 0, ej = 0, ex = 0, ey = 0, ez = 0;
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+      const p = i * 3, q = j * 3;
+      let x = A[p + 1] * B[q + 2] - A[p + 2] * B[q + 1], y = A[p + 2] * B[q] - A[p] * B[q + 2], z = A[p] * B[q + 1] - A[p + 1] * B[q];
+      const l = Math.hypot(x, y, z);
+      if (l < 0.02) continue;                        // parallel edges: the face axes cover it
+      x /= l; y /= l; z /= l;
+      const d = dx * x + dy * y + dz * z;
+      let s = Math.abs(d);
+      for (let k = 0; k < 3; k++) s -= Math.abs(A[k * 3] * x + A[k * 3 + 1] * y + A[k * 3 + 2] * z) * ha[k] + Math.abs(B[k * 3] * x + B[k * 3 + 1] * y + B[k * 3 + 2] * z) * hb[k];
+      if (s > MARGIN) return;
+      if (s > edgeSep) { edgeSep = s; ei = i; ej = j; const g = d < 0 ? -1 : 1; ex = x * g; ey = y * g; ez = z * g; }
+    }
+    out = [];
+
+    if (edgeSep > faceSep + 0.01) {                  // edge against edge: closest points of the two edges
+      const pa = a.p.slice(), pb = b.p.slice();
+      for (let k = 0; k < 3; k++) {
+        if (k !== ei) { const g = (A[k * 3] * ex + A[k * 3 + 1] * ey + A[k * 3 + 2] * ez > 0 ? 1 : -1) * ha[k]; for (let c = 0; c < 3; c++) pa[c] += A[k * 3 + c] * g; }
+        if (k !== ej) { const g = (B[k * 3] * ex + B[k * 3 + 1] * ey + B[k * 3 + 2] * ez > 0 ? -1 : 1) * hb[k]; for (let c = 0; c < 3; c++) pb[c] += B[k * 3 + c] * g; }
+      }
+      const u = ei * 3, v = ej * 3, rx = pb[0] - pa[0], ry = pb[1] - pa[1], rz = pb[2] - pa[2];
+      const uv = A[u] * B[v] + A[u + 1] * B[v + 1] + A[u + 2] * B[v + 2];
+      const ur = A[u] * rx + A[u + 1] * ry + A[u + 2] * rz, vr = B[v] * rx + B[v + 1] * ry + B[v + 2] * rz, den = 1 - uv * uv;
+      const s = Math.max(-ha[ei], Math.min(ha[ei], (ur - uv * vr) / den)), t = Math.max(-hb[ej], Math.min(hb[ej], (uv * ur - vr) / den));
+      addPoint((pa[0] + A[u] * s + pb[0] + B[v] * t) / 2, (pa[1] + A[u + 1] * s + pb[1] + B[v + 1] * t) / 2, (pa[2] + A[u + 2] * s + pb[2] + B[v + 2] * t) / 2, edgeSep);
+      return emit(a, b, ex, ey, ez, 0.55, 0.05);
+    }
+
+    // Face contact: clip the incident face against the side planes of the reference face
+    const flip = face > 2, r = flip ? b : a, o = flip ? a : b, k = face % 3, RR = r.R, RO = o.R;
+    const g = (o.p[0] - r.p[0]) * RR[k * 3] + (o.p[1] - r.p[1]) * RR[k * 3 + 1] + (o.p[2] - r.p[2]) * RR[k * 3 + 2] < 0 ? -1 : 1;
+    const nx = RR[k * 3] * g, ny = RR[k * 3 + 1] * g, nz = RR[k * 3 + 2] * g;
+    let inc = 0, best = 0;
+    for (let i = 0; i < 3; i++) { const d = RO[i * 3] * nx + RO[i * 3 + 1] * ny + RO[i * 3 + 2] * nz; if (Math.abs(d) > Math.abs(best)) { best = d; inc = i; } }
+    const si = (best > 0 ? -1 : 1) * o.h[inc], i1 = (inc + 1) % 3, i2 = (inc + 2) % 3;
+    let poly = [];
+    for (const [s1, s2] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
+      const v = [0, 0, 0];
+      for (let c = 0; c < 3; c++) v[c] = o.p[c] - r.p[c] + RO[inc * 3 + c] * si + RO[i1 * 3 + c] * s1 * o.h[i1] + RO[i2 * 3 + c] * s2 * o.h[i2];
+      poly.push(v);
+    }
+    for (let m = 1; m < 3; m++) {
+      const ax = (k + m) % 3, X = RR[ax * 3], Y = RR[ax * 3 + 1], Z = RR[ax * 3 + 2], H = r.h[ax];
+      for (const sg of [1, -1]) {
+        const next = [];
+        for (let i = 0; i < poly.length; i++) {
+          const p = poly[i], q = poly[(i + 1) % poly.length];
+          const dp = (p[0] * X + p[1] * Y + p[2] * Z) * sg - H, dq = (q[0] * X + q[1] * Y + q[2] * Z) * sg - H;
+          if (dp <= 0) next.push(p);
+          if (dp * dq < 0) { const t = dp / (dp - dq); next.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t]); }
+        }
+        poly = next;
+      }
+    }
+    for (const p of poly) {
+      const s = p[0] * nx + p[1] * ny + p[2] * nz - r.h[k];
+      if (s < MARGIN) addPoint(r.p[0] + p[0] - nx * s / 2, r.p[1] + p[1] - ny * s / 2, r.p[2] + p[2] - nz * s / 2, s);
+    }
+    if (flip) emit(a, b, -nx, -ny, -nz, 0.55, 0.05); else emit(a, b, nx, ny, nz, 0.55, 0.05);
+  }
+
+  function collide(bodies) {
+    world.contacts = [];
+    const n = bodies.length;
+    for (const b of bodies) {
+      b.touching = 0;
+      const R = b.R, h = b.h;
+      b.ex = b.r || Math.abs(R[0]) * h[0] + Math.abs(R[3]) * h[1] + Math.abs(R[6]) * h[2];
+      b.ey = b.r || Math.abs(R[1]) * h[0] + Math.abs(R[4]) * h[1] + Math.abs(R[7]) * h[2];
+      b.ez = b.r || Math.abs(R[2]) * h[0] + Math.abs(R[5]) * h[1] + Math.abs(R[8]) * h[2];
+    }
+    for (let i = 0; i < n; i++) {
+      const a = bodies[i];
+      groundContact(a);
+      for (let j = i + 1; j < n; j++) {
+        const b = bodies[j];
+        if (Math.abs(a.p[0] - b.p[0]) > a.ex + b.ex + MARGIN || Math.abs(a.p[1] - b.p[1]) > a.ey + b.ey + MARGIN || Math.abs(a.p[2] - b.p[2]) > a.ez + b.ez + MARGIN) continue;
+        if (a.shape === 'box') b.shape === 'box' ? boxBox(a, b) : boxBall(a, b);
+        else ballBall(a, b);                         // blocks always precede balls in the list
+      }
+    }
+  }
+
+  /* Islands: connected bodies sleep together and wake together ----------------- */
+  function islands(bodies) {
+    bodies.forEach((b, i) => { b.isl = i; });
+    const parent = bodies.map((_, i) => i);
+    const find = i => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+    for (const c of world.contacts) {
+      c.a.touching++;
+      if (c.b) { c.b.touching++; parent[find(c.a.isl)] = find(c.b.isl); }
+    }
+    const awake = new Uint8Array(bodies.length), rest = new Float64Array(bodies.length).fill(Infinity);
+    bodies.forEach((b, i) => { b.isl = find(i); if (!b.asleep) awake[b.isl] = 1; });
+    for (const b of bodies) if (awake[b.isl] && b.asleep) wake(b);
+    for (const b of bodies) rest[b.isl] = Math.min(rest[b.isl], b.rest);
+    for (const b of bodies) if (!b.asleep && rest[b.isl] > SLEEP_TIME) {
+      b.asleep = true; b.v = [0, 0, 0]; b.w = [0, 0, 0]; b.pp = b.p.slice(); b.pq = b.q.slice();
+    }
+  }
+
+  /* Wind acts on airborne blocks in full and on unstable ones in part.
+     Blocks standing firm have speed ~0 and lie flat, so they are left alone. */
+  function applyWind(b) {
+    const R = b.R, flat = Math.max(Math.abs(R[1]), Math.abs(R[4]), Math.abs(R[7])) > 0.994;
+    const speed2 = b.v[0] * b.v[0] + b.v[1] * b.v[1] + b.v[2] * b.v[2];
+    let exposure = 0;
+    if (!b.touching) exposure = 1; else if (!flat) exposure = 0.6; else if (speed2 > 0.09) exposure = 0.35;
+    if (!exposure) return;
+    const gust = 1 + 0.15 * Math.sin(world.time * 2.3 + b.id) * Math.sin(world.time * 0.9);
+    const acc = WIND_DRAG * exposure * world.wind * gust * Math.max(0, WIND_SPEED * world.wind - b.v[0]);
+    b.v[0] += acc * DT;
+    // pressure centre sits slightly off the centre of mass, so blown blocks tumble
+    const tz = -0.06 * acc / b.im;
+    b.w[0] += b.I[2] * tz * DT; b.w[1] += b.I[4] * tz * DT; b.w[2] += b.I[5] * tz * DT;
+  }
+
+  /* Solver -------------------------------------------------------------------- */
+  function impulse(b, s, rx, ry, rz, x, y, z) {
+    const v = b.v, w = b.w, I = b.I, m = b.im * s;
+    v[0] += x * m; v[1] += y * m; v[2] += z * m;
+    const tx = (ry * z - rz * y) * s, ty = (rz * x - rx * z) * s, tz = (rx * y - ry * x) * s;
+    w[0] += I[0] * tx + I[1] * ty + I[2] * tz; w[1] += I[1] * tx + I[3] * ty + I[4] * tz; w[2] += I[2] * tx + I[4] * ty + I[5] * tz;
+  }
+  function effMass(c, x, y, z) {
+    let k = 0;
+    for (let i = 0; i < 2; i++) {
+      const b = i ? c.b : c.a; if (!b) continue;
+      const rx = i ? c.bx : c.ax, ry = i ? c.by : c.ay, rz = i ? c.bz : c.az, I = b.I;
+      const tx = ry * z - rz * y, ty = rz * x - rx * z, tz = rx * y - ry * x;
+      k += b.im + tx * (I[0] * tx + I[1] * ty + I[2] * tz) + ty * (I[1] * tx + I[3] * ty + I[4] * tz) + tz * (I[2] * tx + I[4] * ty + I[5] * tz);
+    }
+    return 1 / k;
+  }
+  function relVel(c, x, y, z) {
+    const a = c.a, b = c.b, v = a.v, w = a.w;
+    let r = -(x * (v[0] + w[1] * c.az - w[2] * c.ay) + y * (v[1] + w[2] * c.ax - w[0] * c.az) + z * (v[2] + w[0] * c.ay - w[1] * c.ax));
+    if (b) { const V = b.v, W = b.w; r += x * (V[0] + W[1] * c.bz - W[2] * c.by) + y * (V[1] + W[2] * c.bx - W[0] * c.bz) + z * (V[2] + W[0] * c.by - W[1] * c.bx); }
+    return r;
+  }
+  function push(c, x, y, z) {
+    impulse(c.a, -1, c.ax, c.ay, c.az, x, y, z);
+    if (c.b) impulse(c.b, 1, c.bx, c.by, c.bz, x, y, z);
+  }
+
+  function solve() {
+    const list = world.contacts.filter(c => !c.a.asleep || (c.b && !c.b.asleep));
+    list.sort((p, q) => p.y - q.y);                  // bottom-up: load converges faster through the stack
+    for (const c of list) {
+      c.ax = c.x - c.a.p[0]; c.ay = c.y - c.a.p[1]; c.az = c.z - c.a.p[2];
+      if (c.b) { c.bx = c.x - c.b.p[0]; c.by = c.y - c.b.p[1]; c.bz = c.z - c.b.p[2]; }
+      if (Math.abs(c.nx) > 0.7) { const l = Math.hypot(c.nx, c.ny); c.ux = c.ny / l; c.uy = -c.nx / l; c.uz = 0; }
+      else { const l = Math.hypot(c.ny, c.nz); c.ux = 0; c.uy = c.nz / l; c.uz = -c.ny / l; }
+      c.wx = c.ny * c.uz - c.nz * c.uy; c.wy = c.nz * c.ux - c.nx * c.uz; c.wz = c.nx * c.uy - c.ny * c.ux;
+      c.mn = effMass(c, c.nx, c.ny, c.nz); c.m1 = effMass(c, c.ux, c.uy, c.uz); c.m2 = effMass(c, c.wx, c.wy, c.wz);
+      const vn = relVel(c, c.nx, c.ny, c.nz);
+      c.target = c.sep > 0 ? -c.sep / DT : Math.min(MAX_PUSH, Math.max(0, -c.sep - SLOP) * BAUMGARTE / DT);
+      if (vn < -1 && c.sep <= 0) c.target = Math.max(c.target, -c.e * vn);
+    }
+    for (const c of list) push(c, c.nx * c.pn + c.ux * c.p1 + c.wx * c.p2, c.ny * c.pn + c.uy * c.p1 + c.wy * c.p2, c.nz * c.pn + c.uz * c.p1 + c.wz * c.p2);
+    for (let it = 0; it < ITERATIONS; it++) for (const c of list) {
+      const o1 = c.p1, o2 = c.p2;
+      let a = o1 - relVel(c, c.ux, c.uy, c.uz) * c.m1, b = o2 - relVel(c, c.wx, c.wy, c.wz) * c.m2;
+      const max = c.mu * c.pn, l = Math.hypot(a, b);
+      if (l > max) { const s = l > 0 ? max / l : 0; a *= s; b *= s; }
+      c.p1 = a; c.p2 = b;
+      const d1 = a - o1, d2 = b - o2;
+      push(c, c.ux * d1 + c.wx * d2, c.uy * d1 + c.wy * d2, c.uz * d1 + c.wz * d2);
+      const on = c.pn;
+      c.pn = Math.max(0, on + (c.target - relVel(c, c.nx, c.ny, c.nz)) * c.mn);
+      const d = c.pn - on;
+      push(c, c.nx * d, c.ny * d, c.nz * d);
+    }
+  }
+
+  function integrate(b) {
+    for (let i = 0; i < 3; i++) { b.pp[i] = b.p[i]; b.p[i] += b.v[i] * DT; }
+    const q = b.q, x = q[0], y = q[1], z = q[2], w = q[3], h = DT / 2, W = b.w;
+    b.pq[0] = x; b.pq[1] = y; b.pq[2] = z; b.pq[3] = w;
+    q[0] += h * (W[0] * w + W[1] * z - W[2] * y); q[1] += h * (W[1] * w + W[2] * x - W[0] * z);
+    q[2] += h * (W[2] * w + W[0] * y - W[1] * x); q[3] -= h * (W[0] * x + W[1] * y + W[2] * z);
+    const l = Math.hypot(q[0], q[1], q[2], q[3]);
+    for (let i = 0; i < 4; i++) q[i] /= l;
+    refresh(b);
+    const v2 = b.v[0] ** 2 + b.v[1] ** 2 + b.v[2] ** 2, w2 = W[0] ** 2 + W[1] ** 2 + W[2] ** 2;
+    b.rest = v2 < SLEEP_LIN2 && w2 < SLEEP_ANG2 ? b.rest + DT : 0;
+  }
+
+  function step() {
+    const bodies = world.blocks.concat(world.balls);
+    if (bodies.every(b => b.asleep)) { world.time += DT; return; }
+    collide(bodies);
+    islands(bodies);
+    for (const b of bodies) {
+      if (b.asleep) continue;
+      b.v[1] -= GRAVITY * DT;
+      if (b.shape === 'box') { if (world.wind > 0) applyWind(b); const k = 1 - 0.25 * DT; b.w[0] *= k; b.w[1] *= k; b.w[2] *= k; }
+      else if (b.touching) {                         // rolling resistance
+        const k = 1 - 1.6 * DT, l = 1 - 0.7 * DT;
+        b.w[0] *= k; b.w[1] *= k; b.w[2] *= k; b.v[0] *= l; b.v[2] *= l;
+      }
+    }
+    solve();
+    for (const b of bodies) if (!b.asleep) integrate(b);
+    const cache = new Map();
+    for (const c of world.contacts) {
+      let l = cache.get(c.key); if (!l) cache.set(c.key, l = []);
+      l.push({ lx: c.lx, ly: c.ly, lz: c.lz, pn: c.pn, p1: c.p1, p2: c.p2 });
+    }
+    world.cache = cache;
+    world.time += DT;
+  }
+
+  return { DT, BLOCK, LAYERS, PER_LAYER, BALL_RADIUS, MAX_BALLS, world, buildTower, snapshot, restore, shoot, setWind, isCollapsed, step, wakeAll };
+})();
+</script>
+
+<script>
+/* ============================================================================
+   SCENE, INPUT, HUD
+   ========================================================================== */
+function start() {
+  'use strict';
+  const T = THREE, P = Physics, W = P.world, $ = id => document.getElementById(id);
+  const canvas = $('view');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new T.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+  renderer.outputEncoding = T.sRGBEncoding;
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+
+  const scene = new T.Scene(), HAZE = new T.Color('#c9d6d6').convertSRGBToLinear();
+  scene.fog = new T.Fog('#c9d6d6', 32, 105);
+  const camera = new T.PerspectiveCamera(42, 1, 0.1, 400);
+  const srgb = c => new T.Color(c).convertSRGBToLinear();
+
+  /* Light */
+  scene.add(new T.HemisphereLight(srgb('#dcebf2'), srgb('#8d8573'), 0.75));
+  const sun = new T.DirectionalLight(srgb('#fff0d6'), 2.1);
+  sun.position.set(-11, 19, 12);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -17, right: 17, top: 17, bottom: -17, near: 1, far: 60 });
+  sun.shadow.normalBias = 0.03;
+  scene.add(sun);
+
+  /* Sky dome */
+  {
+    const g = new T.SphereGeometry(200, 24, 16), p = g.attributes.position, col = [], top = srgb('#6f9bb0'), c = new T.Color();
+    for (let i = 0; i < p.count; i++) { c.copy(HAZE).lerp(top, Math.pow(Math.max(0, p.getY(i) / 200), 0.7)); col.push(c.r, c.g, c.b); }
+    g.setAttribute('color', new T.Float32BufferAttribute(col, 3));
+    scene.add(new T.Mesh(g, new T.MeshBasicMaterial({ vertexColors: true, side: T.BackSide, fog: false, toneMapped: false })));
+  }
+
+  /* Canvas textures */
+  function texture(w, h, draw) {
+    const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
+    const t = new T.CanvasTexture(c); t.encoding = T.sRGBEncoding; t.wrapS = t.wrapT = T.RepeatWrapping;
+    t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); return t;
+  }
+  const concrete = texture(512, 512, (g, w, h) => {
+    g.fillStyle = '#b4b5aa'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 9000; i++) { g.fillStyle = Math.random() < 0.5 ? 'rgba(60,66,62,.07)' : 'rgba(255,255,248,.09)'; const s = 1 + Math.random() * 2; g.fillRect(Math.random() * w, Math.random() * h, s, s); }
+    g.strokeStyle = 'rgba(50,58,56,.32)'; g.lineWidth = 2; g.strokeRect(0, 0, w, h);
+  });
+  concrete.repeat.set(75, 75);
+  const grain = texture(512, 512, (g, w, h) => {
+    g.fillStyle = '#f4f1ec'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 230; i++) {
+      const y = Math.random() * h, a = 2 + Math.random() * 5, f = Math.random() * 6;
+      g.strokeStyle = 'rgba(92,58,28,' + (0.05 + Math.random() * 0.17) + ')'; g.lineWidth = 0.6 + Math.random() * 1.8;
+      g.beginPath(); for (let x = 0; x <= w; x += 16) g.lineTo(x, y + Math.sin(x / w * Math.PI * 2 + f) * a); g.stroke();
+    }
+  });
+
+  const ground = new T.Mesh(new T.PlaneGeometry(300, 300), new T.MeshStandardMaterial({ map: concrete, color: srgb('#d6d6cf'), roughness: 0.95 }));
+  ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+  for (const r of [4, 8, 12]) {                       // painted throw-distance rings
+    const ring = new T.Mesh(new T.RingGeometry(r - 0.035, r + 0.035, 128), new T.MeshStandardMaterial({ color: srgb('#f3f1e6'), roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.006; ring.receiveShadow = true; scene.add(ring);
+  }
+
+  /* Blocks: box with softened edges, long side always along local X or Z */
+  function softBox(h, r) {
+    const g = new T.BoxGeometry(2, 2, 2, 7, 7, 7), p = g.attributes.position, n = g.attributes.normal, uv = g.attributes.uv, v = [0, 0, 0], d = [0, 0, 0], long = h[0] > h[2] ? 0 : 2;
+    for (let i = 0; i < p.count; i++) {
+      const u = [p.getX(i), p.getY(i), p.getZ(i)], fn = [n.getX(i), n.getY(i), n.getZ(i)];
+      for (let k = 0; k < 3; k++) {
+        const s = Math.sign(u[k]), t = h[k] - r + r * (Math.abs(u[k]) - 1 / 7) / (6 / 7);
+        v[k] = s * (h[k] - r); d[k] = s * Math.max(0, t - (h[k] - r));
+      }
+      const l = Math.hypot(d[0], d[1], d[2]);
+      const w = [0, 1, 2].map(k => v[k] + d[k] / l * r);
+      p.setXYZ(i, w[0], w[1], w[2]); n.setXYZ(i, d[0] / l, d[1] / l, d[2] / l);
+      const end = Math.abs(fn[long]) > 0.5, side = Math.abs(fn[1]) > 0.5 ? 2 - long : 1;
+      uv.setXY(i, end ? w[2 - long] * 0.08 : w[long] / 3, (end ? w[1] : w[side]) / 1.6);
+    }
+    return g;
+  }
+  const H = P.BLOCK, geoX = softBox([H.x, H.y, H.z], 0.035), geoZ = softBox([H.z, H.y, H.x], 0.035);
+  const TIMBER = ['#d9b27c', '#cfa268', '#e0bf8e', '#c79a62'], PAINT = ['#2f6273', '#c8492b', '#e3a72f'];
+  const blockMeshes = [];
+  for (let l = 0; l < P.LAYERS; l++) for (let i = 0; i < P.PER_LAYER; i++) {
+    const painted = (l * 2 + i) % 5 === 1;
+    const map = grain.clone(); map.needsUpdate = true; map.offset.set(((l * 7 + i * 3) % 11) / 11, ((l * 5 + i * 4) % 13) / 13);
+    const m = new T.Mesh(l % 2 ? geoZ : geoX, new T.MeshStandardMaterial({ map, color: srgb(painted ? PAINT[l % 3] : TIMBER[(l * 3 + i) % 4]), roughness: painted ? 0.55 : 0.75 }));
+    m.castShadow = m.receiveShadow = true; scene.add(m); blockMeshes.push(m);
+  }
+
+  /* Wrecking balls */
+  const ballGeo = new T.SphereGeometry(P.BALL_RADIUS, 40, 28), bandGeo = new T.TorusGeometry(P.BALL_RADIUS * 0.995, 0.022, 8, 64);
+  const iron = new T.MeshStandardMaterial({ color: srgb('#30383b'), roughness: 0.42, metalness: 0.35 }), bandMat = new T.MeshStandardMaterial({ color: srgb('#e3a72f'), roughness: 0.6 });
+  const ballMeshes = [];
+  for (let i = 0; i < P.MAX_BALLS; i++) {
+    const m = new T.Mesh(ballGeo, iron); m.castShadow = m.receiveShadow = true; m.add(new T.Mesh(bandGeo, bandMat)); m.visible = false; scene.add(m); ballMeshes.push(m);
+  }
+
+  /* Windsock: a chain of tapered sleeves that lifts as the wind rises */
+  const sock = [];
+  {
+    const mast = new T.Mesh(new T.CylinderGeometry(0.05, 0.07, 5.6, 12), new T.MeshStandardMaterial({ color: srgb('#e9ece8'), roughness: 0.5 }));
+    mast.position.set(-6.2, 2.8, -3.6); mast.castShadow = true; scene.add(mast);
+    let parent = new T.Group(); parent.position.set(-6.2, 5.5, -3.6); scene.add(parent);
+    for (let i = 0; i < 5; i++) {
+      const g = new T.Group(); if (i) g.position.x = 0.42;
+      const s = new T.Mesh(new T.CylinderGeometry(0.29 - i * 0.032, 0.29 - (i + 1) * 0.032, 0.44, 20, 1, true), new T.MeshStandardMaterial({ color: srgb(i % 2 ? '#f1eee4' : '#d4482a'), roughness: 0.85, side: T.DoubleSide }));
+      s.rotation.z = Math.PI / 2; s.position.x = 0.21; s.castShadow = true; g.add(s); parent.add(g); sock.push(g); parent = g;
+    }
+  }
+
+  /* Wind streaks */
+  const STREAKS = 110, streakPos = new Float32Array(STREAKS * 6), streak = [];
+  const streakGeo = new T.BufferGeometry(); streakGeo.setAttribute('position', new T.BufferAttribute(streakPos, 3));
+  const streakMat = new T.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false });
+  const streakLines = new T.LineSegments(streakGeo, streakMat); streakLines.frustumCulled = false; scene.add(streakLines);
+  for (let i = 0; i < STREAKS; i++) streak.push({ x: Math.random() * 32 - 16, y: 0.3 + Math.random() * 9, z: Math.random() * 22 - 11, s: 0.7 + Math.random() * 0.6 });
+
+  /* Orbit camera ------------------------------------------------------------- */
+  const target = new T.Vector3(0, 3.1, 0), orbit = { az: 0.5, el: 0.24, d: 17 }, goal = { az: 0.5, el: 0.24, d: 17 };
+  function resize() {
+    const w = innerWidth, h = innerHeight;
+    renderer.setSize(w, h, false); camera.aspect = w / h;
+    camera.fov = w < h ? 56 : 42;
+    camera.setViewOffset(w, h, 0, Math.round(h * 0.05), w, h);   // lift the tower clear of the control bar
+    camera.updateProjectionMatrix();
+  }
+  addEventListener('resize', resize); resize();
+  function moveCamera(dt) {
+    const k = 1 - Math.exp(-14 * dt);
+    for (const a of ['az', 'el', 'd']) orbit[a] += (goal[a] - orbit[a]) * k;
+    const c = Math.cos(orbit.el);
+    camera.position.set(target.x + Math.sin(orbit.az) * c * orbit.d, Math.max(0.7, target.y + Math.sin(orbit.el) * orbit.d), target.z + Math.cos(orbit.az) * c * orbit.d);
+    camera.lookAt(target); camera.updateMatrixWorld();
+  }
+  const zoom = f => { goal.d = Math.min(38, Math.max(8, goal.d * f)); };
+
+  /* Shooting, undo, reset ----------------------------------------------------- */
+  const history = [], ray = new T.Raycaster(), ndc = new T.Vector2();
+  function pick(e) {
+    ndc.set(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2);
+    ray.setFromCamera(ndc, camera);
+    return ray.intersectObjects(blockMeshes)[0];
+  }
+  function fire(point) {
+    history.push(P.snapshot()); if (history.length > 60) history.shift();
+    const dir = point.clone().sub(camera.position).normalize(), from = camera.position.clone().addScaledVector(dir, 1.4);
+    from.y = Math.max(from.y, P.BALL_RADIUS + 0.02);
+    P.shoot(from.toArray(), point.toArray());
+    $('undo').disabled = false;
+  }
+  let acc = 0;
+  $('undo').addEventListener('click', () => {
+    if (!history.length) return;
+    P.restore(history.pop()); acc = 0;
+    $('undo').disabled = !history.length;
+    updateCounts();
+  });
+  $('reset').addEventListener('click', () => {
+    P.buildTower(); history.length = 0; acc = 0; $('undo').disabled = true; updateCounts();
+  });
+  const windInput = $('wind');
+  function readWind() {
+    P.setWind(windInput.value / 100); $('windOut').textContent = windInput.value + '%';
+    windInput.style.setProperty('--fill', windInput.value + '%');
+  }
+  windInput.addEventListener('input', readWind);
+
+  /* Pointer input: a tap shoots, a drag orbits, two fingers zoom */
+  const pointers = new Map(); let moved = 0, pinch = 0, multi = false;
+  canvas.addEventListener('pointerdown', e => {
+    canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pointers.size === 1) { moved = 0; multi = false; } else { multi = true; pinch = 0; }
+  });
+  canvas.addEventListener('pointermove', e => {
+    const p = pointers.get(e.pointerId);
+    if (!p) { if (e.pointerType === 'mouse') canvas.classList.toggle('aim', !!pick(e)); return; }
+    const dx = e.clientX - p[0], dy = e.clientY - p[1]; p[0] = e.clientX; p[1] = e.clientY;
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (pinch && d) zoom(pinch / d); pinch = d; return;
+    }
+    moved += Math.abs(dx) + Math.abs(dy);
+    if (moved > 6 && !multi) {
+      canvas.classList.add('drag');
+      goal.az -= dx * 0.006; goal.el = Math.min(1.45, Math.max(-0.12, goal.el + dy * 0.005));
+    }
+  });
+  const release = e => {
+    const had = pointers.delete(e.pointerId); canvas.classList.remove('drag');
+    if (had && e.type === 'pointerup' && !multi && moved <= 6 && e.button === 0) { const hit = pick(e); if (hit) fire(hit.point); }
+  };
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(Math.max(-120, Math.min(120, e.deltaY * (e.deltaMode ? 20 : 1))) * 0.0012)); }, { passive: false });
+
+  /* HUD ----------------------------------------------------------------------- */
+  function updateCounts() {
+    const down = W.blocks.filter(P.isCollapsed).length;
+    $('hActive').textContent = W.blocks.length - down; $('hCollapsed').textContent = down;
+    $('hErr').textContent = window.__errors; $('hErrRow').classList.toggle('bad', window.__errors > 0);
+  }
+
+  /* Frame loop ---------------------------------------------------------------- */
+  const qa = new T.Quaternion(), qb = new T.Quaternion();
+  function place(mesh, b, t) {
+    mesh.position.set(b.pp[0] + (b.p[0] - b.pp[0]) * t, b.pp[1] + (b.p[1] - b.pp[1]) * t, b.pp[2] + (b.p[2] - b.pp[2]) * t);
+    qa.fromArray(b.pq); qb.fromArray(b.q); mesh.quaternion.copy(qa.slerp(qb, t));
+  }
+  let last = performance.now(), frames = 0, fpsAt = last, hudAt = 0, sockLift = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
+    acc += dt;
+    let n = 0;
+    while (acc >= P.DT && n < 6) { P.step(); acc -= P.DT; n++; }
+    if (acc > P.DT) acc = 0;                         // very slow device: slow motion instead of a spiral
+    const t = acc / P.DT;
+    W.blocks.forEach((b, i) => place(blockMeshes[i], b, b.asleep ? 1 : t));
+    ballMeshes.forEach((m, i) => { const b = W.balls[i]; m.visible = !!b; if (b) place(m, b, b.asleep ? 1 : t); });
+
+    sockLift += (W.wind - sockLift) * (1 - Math.exp(-4 * dt));
+    const s = now / 1000, droop = Math.PI / 2 * Math.pow(1 - sockLift, 1.6);
+    sock.forEach((g, i) => {
+      g.rotation.z = (i ? 0 : -droop * 0.96) + (calm ? 0 : Math.sin(s * (4 + sockLift * 9) - i * 0.9) * 0.05 * sockLift);
+      g.rotation.y = calm ? 0 : Math.sin(s * (3 + sockLift * 6) - i * 0.8) * 0.07 * sockLift;
+    });
+    streakMat.opacity = calm ? 0 : Math.min(0.55, sockLift * 0.6); streakLines.visible = streakMat.opacity > 0.01;
+    if (streakLines.visible) {
+      streak.forEach((p, i) => {
+        p.x += (3 + 21 * sockLift) * p.s * dt;
+        if (p.x > 16) { p.x -= 32; p.y = 0.3 + Math.random() * 9; p.z = Math.random() * 22 - 11; }
+        const o = i * 6, L = (0.25 + 1.5 * sockLift) * p.s;
+        streakPos[o] = p.x - L; streakPos[o + 1] = streakPos[o + 4] = p.y; streakPos[o + 2] = streakPos[o + 5] = p.z; streakPos[o + 3] = p.x;
+      });
+      streakGeo.attributes.position.needsUpdate = true;
+    }
+    moveCamera(dt);
+    renderer.render(scene, camera);
+
+    frames++;
+    if (now - fpsAt >= 500) { $('hFps').textContent = Math.round(frames * 1000 / (now - fpsAt)); frames = 0; fpsAt = now; }
+    if (now - hudAt > 100) { hudAt = now; updateCounts(); }
+  }
+
+  P.buildTower(); readWind(); updateCounts(); moveCamera(1);
+  requestAnimationFrame(frame);
+}
+
+/* Load Three.js, with a second CDN as backup */
+(function load(urls) {
+  if (!urls.length) { document.getElementById('fail').hidden = false; return; }
+  const s = document.createElement('script');
+  s.src = urls[0]; s.onload = start; s.onerror = () => load(urls.slice(1));
+  document.head.appendChild(s);
+})(['https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js', 'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js']);
+</script>
+</body>
+</html>
