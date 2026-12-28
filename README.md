@@ -17,6 +17,12 @@ This repository holds the prompts, scoring rubrics, raw receipts, and audit note
 
 ---
 
+## The Fine Print
+
+**[Claude Desktop and Umber-Finch](./episodes/umber-finch/)** (December 28, 2026)
+
+Follow the investigation with timestamped sources, archived replies and a build comparison. The notes distinguish the offline Windows test from what is known about live accounts.
+
 ## Episode Log
 
 | Episode | Model Audited | Test Environment | Accuracy | Key Catch | Video |
